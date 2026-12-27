@@ -19,14 +19,14 @@ body {
   position: relative;
   width: 100%;
   height: 100%;
-  padding: 3px 10px 8px;
-  border-radius: 14px;
+  padding: 4px 9px 7px;
+  border-radius: 12px;
   background: rgba(30, 31, 34, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
 }
 
 .shell.dragging,
@@ -43,23 +43,28 @@ body {
   display: none !important;
 }
 
-/* Top-Center Horizontal Three-Dots Drag Bar */
+/* Pure Compact 3-Column Top Bar: Spacer | Center 3-Dots | [Setting][Focus][Close] */
 .top-drag-bar {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: center;
-  height: 12px;
+  height: 24px;
   flex-shrink: 0;
+}
+
+.top-bar-spacer {
+  min-width: 0;
 }
 
 .drag-handle-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 46px;
-  height: 12px;
+  justify-self: center;
+  width: 44px;
+  height: 18px;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: #80848e;
   cursor: grab;
@@ -82,65 +87,181 @@ body {
   pointer-events: none;
 }
 
-/* Top Row */
-.top-row {
+.top-bar-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 4px;
+}
+
+.top-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #c4c9d0;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.top-action-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.top-action-btn.active {
+  background: rgba(88, 101, 242, 0.38);
+  color: #e0e3ff;
+}
+
+.top-action-btn.close:hover {
+  background: #da373c;
+  color: #ffffff;
+}
+
+.top-action-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+  pointer-events: none;
+}
+
+/* Audio-Only Layout (pure compact pill when video stage is hidden) */
+.shell:not(.has-video) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 24px auto;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 4px;
+}
+
+.shell:not(.has-video) .top-drag-bar,
+.shell:not(.has-video) .more-drawer,
+.shell:not(.has-video) .settings-drawer {
+  grid-column: 1 / -1;
+}
+
+.audio-status-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  min-height: 24px;
-  flex-shrink: 0;
+  gap: 5px;
+  min-width: 0;
+  min-height: 30px;
 }
 
-.status-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
-.title-wrap {
-  min-width: 0;
-  flex: 1;
+.shell.has-video .audio-status-row {
+  display: none !important;
 }
 
 .channel-name {
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
   color: #f2f3f5;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
 }
 
-.subtitle {
-  font-size: 10px;
-  color: #b5bac1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* Unified Ping + Timer Pill */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
 }
 
-/* WiFi Ping Badges */
+.audio-status-pill {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* Ultra-transparent readable overlay badge inside video player */
+.video-status-pill {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 5px;
+  background: rgba(0, 0, 0, 0.14);
+  border: none;
+  z-index: 4;
+}
+
+.video-status-pill .timer {
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.96), 0 0 6px rgba(0, 0, 0, 0.75);
+}
+
+.video-status-pill .wifi-svg {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.96)) drop-shadow(0 0 4px rgba(0, 0, 0, 0.75));
+}
+
+/* WiFi Ping Badge + Instant Custom CSS Tooltip */
 .wifi-badge {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 4px;
   cursor: help;
   flex-shrink: 0;
 }
 
+.wifi-badge[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(17, 18, 20, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f2f3f5;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.12s ease 0.08s, transform 0.12s ease 0.08s;
+  z-index: 20;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.wifi-badge[data-tooltip]:hover::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.video-ping-badge[data-tooltip]::after {
+  bottom: calc(100% + 6px);
+  right: -34px;
+  top: auto;
+}
+
+.audio-ping-badge[data-tooltip]::after {
+  top: auto;
+  bottom: calc(100% + 6px);
+  right: -32px;
+}
+
 .wifi-svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
+  pointer-events: none;
 }
 
 .wifi-svg path {
-  fill: rgba(255, 255, 255, 0.22);
+  fill: rgba(255, 255, 255, 0.28);
   transition: fill 0.18s ease;
 }
 
@@ -162,72 +283,52 @@ body {
 .timer {
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
-  color: #23a55a;
+  color: #f2f3f5;
   font-weight: 600;
+  line-height: 1;
   flex-shrink: 0;
 }
 
-.window-controls {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  background: rgba(255, 255, 255, 0.06);
-  color: #b5bac1;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-
-.icon-btn.tiny {
-  width: 22px;
-  height: 22px;
-}
-
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-}
-
-.icon-btn.active {
-  background: rgba(88, 101, 242, 0.35);
-  color: #e0e3ff;
-}
-
-.icon-btn svg {
-  width: 13px;
-  height: 13px;
-  fill: currentColor;
-}
-
-/* Native WebRTC Video Stage (flexible height for corner resize) */
+/* Clean Native WebRTC Video Stage */
 .video-stage {
   position: relative;
   width: 100%;
   flex: 1 1 auto;
   min-height: 92px;
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
   background: #111214;
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+.video-slots {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
 .video-feed {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   display: block;
+  object-fit: cover;
   pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  z-index: 0;
 }
 
-.video-feed.cover { object-fit: cover; }
-.video-feed.contain { object-fit: contain; }
+.video-feed.active {
+  opacity: 1;
+  visibility: visible;
+  z-index: 1;
+}
+
+.video-feed.mirrored {
+  transform: scaleX(-1);
+}
 
 .video-placeholder {
   position: absolute;
@@ -240,74 +341,67 @@ body {
   pointer-events: none;
 }
 
-/* Peer Ping WiFi in top-left corner of video stage */
-.peer-ping-corner {
+/* Real peer username in top-left corner inside video player (hover only) */
+.video-user-label {
   position: absolute;
   top: 6px;
   left: 6px;
-  width: 22px;
-  height: 22px;
+  max-width: calc(100% - 16px);
+  padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.58);
+  background: rgba(0, 0, 0, 0.56);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  z-index: 2;
-}
-
-.video-overlay {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 4px 6px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  opacity: 0;
-  transition: opacity 0.16s ease;
-}
-
-.video-stage:hover .video-overlay {
-  opacity: 1;
-}
-
-.video-label {
   font-size: 10.5px;
   font-weight: 600;
   color: #f2f3f5;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+  z-index: 3;
 }
 
-.video-overlay-actions {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
+.video-stage:hover .video-user-label {
+  opacity: 1;
 }
 
-.overlay-btn {
+/* Thin floating edge chevrons (hover + >1 remote video only) */
+.video-chevron {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 36px;
   border: none;
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #f2f3f5;
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.16s ease, background 0.14s ease;
+  z-index: 3;
 }
 
-.overlay-btn:hover {
-  background: rgba(255, 255, 255, 0.32);
+.video-chevron.prev { left: 5px; }
+.video-chevron.next { right: 5px; }
+
+.video-stage:hover .video-chevron {
+  opacity: 1;
 }
 
-.overlay-btn.active {
-  background: #5865f2;
+.video-chevron:hover {
+  background: rgba(0, 0, 0, 0.72);
 }
 
-/* Primary Controls Row */
+/* Primary Controls Row: Mute | Deafen | More (⋮) | Leave */
 .controls-row {
   display: flex;
   align-items: center;
@@ -315,18 +409,30 @@ body {
   flex-shrink: 0;
 }
 
+.shell:not(.has-video) .controls-row {
+  gap: 4px;
+}
+
 .action-btn {
-  flex: 1;
-  height: 32px;
+  position: relative;
+  flex: 1 1 0;
+  height: 30px;
   border: none;
-  border-radius: 9px;
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.08);
   color: #f2f3f5;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   cursor: pointer;
   transition: background 0.14s ease, transform 0.08s ease;
+}
+
+.shell:not(.has-video) .controls-row .action-btn {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
 }
 
 .action-btn:hover {
@@ -341,6 +447,23 @@ body {
   width: 16px;
   height: 16px;
   fill: currentColor;
+  pointer-events: none;
+}
+
+.more-btn.open {
+  background: rgba(88, 101, 242, 0.34);
+  color: #e0e3ff;
+}
+
+.more-active-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #23a55a;
+  pointer-events: none;
 }
 
 /* Dual-state slashed icon switching */
@@ -373,15 +496,44 @@ body {
   color: #ffffff;
 }
 
-/* Settings Dropdown Drawer */
+/* Vertical 3-Dots (⋮) Media Dropdown Drawer */
+.more-drawer {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.drawer-action-btn {
+  height: 30px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 8px;
+}
+
+.drawer-action-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Unified Settings + Shortcuts Drawer */
 .settings-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.settings-top-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding-top: 7px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  flex-shrink: 0;
 }
 
 .opacity-control {
@@ -389,10 +541,11 @@ body {
   align-items: center;
   gap: 5px;
   flex: 1;
+  min-width: 0;
 }
 
 .setting-label {
-  font-size: 9.5px;
+  font-size: 9px;
   color: #b5bac1;
   text-transform: uppercase;
   letter-spacing: 0.35px;
@@ -400,14 +553,15 @@ body {
 
 #opacitySlider {
   flex: 1;
+  min-width: 40px;
   height: 4px;
   accent-color: #5865f2;
   cursor: pointer;
 }
 
 .opacity-val {
-  font-size: 10px;
-  width: 28px;
+  font-size: 9.5px;
+  width: 26px;
   text-align: right;
   font-variant-numeric: tabular-nums;
   color: #dbdee1;
@@ -423,6 +577,12 @@ body {
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pill-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f2f3f5;
 }
 
 .pill-btn.active {
@@ -431,23 +591,21 @@ body {
   color: #d7dcff;
 }
 
-/* Custom Shortcuts Drawer */
-.shortcuts-drawer {
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+.shortcuts-section {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding-top: 6px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  max-height: 226px;
+  gap: 4px;
+  max-height: 214px;
   overflow: hidden;
-  flex-shrink: 0;
 }
 
 .drawer-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 600;
   color: #b5bac1;
 }
@@ -456,7 +614,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.06);
   color: #dbdee1;
-  font-size: 9.5px;
+  font-size: 9px;
   padding: 1.5px 6px;
   border-radius: 5px;
   cursor: pointer;
@@ -478,19 +636,21 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 10px;
   color: #dbdee1;
+  gap: 6px;
 }
 
 .shortcut-key-btn {
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
   color: #e0e3ff;
-  font-size: 10px;
+  font-size: 9.5px;
   font-family: Consolas, monospace;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .shortcut-key-btn.recording {
@@ -523,90 +683,4 @@ body {
   width: 10px;
   height: 10px;
   pointer-events: none;
-}
-
-/* Compact Mode (Audio-only pill + top-center drag bar) */
-.shell.compact {
-  padding: 2px 9px 6px;
-  border-radius: 12px;
-  gap: 3px;
-}
-
-.shell.compact:not(.has-video) .top-row {
-  min-height: 30px;
-}
-
-.shell.compact .title-wrap,
-.shell.compact .settings-drawer,
-.shell.compact .shortcuts-drawer,
-.shell.compact #btnSettings,
-.shell.compact #btnShortcuts,
-.shell.compact #btnFocus,
-.shell.compact #btnHide,
-.shell.compact #btnVideoPanel,
-.shell.compact #btnScreenShare {
-  display: none !important;
-}
-
-.shell.compact:not(.has-video) {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  grid-template-rows: 10px auto;
-  align-items: center;
-  column-gap: 6px;
-}
-
-.shell.compact:not(.has-video) .top-drag-bar {
-  grid-column: 1 / -1;
-  height: 10px;
-}
-
-.shell.compact:not(.has-video) .controls-row {
-  gap: 4px;
-}
-
-.shell.compact:not(.has-video) .action-btn {
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-}
-
-/* Compact Mode with Live Video (Mini Vertical Card) */
-.shell.compact.has-video {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  padding: 2px 8px 7px;
-  gap: 5px;
-}
-
-.shell.compact.has-video .top-drag-bar {
-  height: 10px;
-}
-
-.shell.compact.has-video .top-row {
-  flex: 0 0 auto;
-  min-height: 20px;
-}
-
-.shell.compact.has-video .video-stage {
-  border-radius: 8px;
-}
-
-.shell.compact.has-video .peer-ping-corner {
-  top: 5px;
-  left: 5px;
-  width: 20px;
-  height: 20px;
-}
-
-.shell.compact.has-video .controls-row {
-  gap: 4px;
-}
-
-.shell.compact.has-video .action-btn {
-  flex: 1 1 0;
-  width: auto;
-  height: 28px;
-  border-radius: 7px;
 }

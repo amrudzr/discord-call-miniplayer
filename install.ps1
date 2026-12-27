@@ -1,5 +1,5 @@
-﻿# Discord Call Miniplayer - One-Liner Installer (Windows)
-# Usage:
+﻿# Discord Call Miniplayer - One-Liner Installer & Updater (Windows)
+# Usage (install or update):
 #   irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/install.ps1 | iex
 #
 # Optional overrides via environment variables:
@@ -8,17 +8,58 @@
 & {
   $ErrorActionPreference = "Stop"
 
-  $Repo = if ($env:DMP_REPO) { $env:DMP_REPO } else { "amrudzr/discord-call-miniplayer" }
-  $Branch = if ($env:DMP_BRANCH) { $env:DMP_BRANCH } else { "main" }
-  $InstallDir = if ($env:DMP_INSTALL_DIR) { $env:DMP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "discord-call-miniplayer" }
+  $Repo = if ($env:DMP_REPO) { $env:DMP_REPO.Trim() } else { "amrudzr/discord-call-miniplayer" }
+  $Branch = if ($env:DMP_BRANCH) { $env:DMP_BRANCH.Trim() } else { "main" }
+  $InstallDir = if ($env:DMP_INSTALL_DIR) { $env:DMP_INSTALL_DIR.Trim() } else { Join-Path $env:LOCALAPPDATA "discord-call-miniplayer" }
 
   function Write-Info([string]$msg) { Write-Host "[INFO] $msg" -ForegroundColor Cyan }
   function Write-Ok([string]$msg) { Write-Host "[OK]   $msg" -ForegroundColor Green }
   function Write-Warn([string]$msg) { Write-Host "[WARN] $msg" -ForegroundColor Yellow }
   function Write-Err([string]$msg) { Write-Host "[ERR]  $msg" -ForegroundColor Red }
 
+  function Test-SafeInstallDir([string]$targetDir) {
+    if ([string]::IsNullOrWhiteSpace($targetDir)) { return $false }
+    if (-not [System.IO.Path]::IsPathRooted($targetDir)) { return $false }
+    $full = [System.IO.Path]::GetFullPath($targetDir).TrimEnd('\', '/')
+    $segments = $full -split '[\\/]'
+    if ($segments.Length -lt 3) { return $false }
+
+    $blocked = @(
+      $env:SystemRoot,
+      $env:ProgramFiles,
+      ${env:ProgramFiles(x86)},
+      $env:USERPROFILE,
+      $env:LOCALAPPDATA,
+      $env:APPDATA,
+      $env:TEMP
+    )
+    foreach ($b in $blocked) {
+      if (-not [string]::IsNullOrWhiteSpace($b)) {
+        $bf = [System.IO.Path]::GetFullPath($b).TrimEnd('\', '/')
+        if ($full.Equals($bf, [System.StringComparison]::OrdinalIgnoreCase)) {
+          return $false
+        }
+      }
+    }
+    return $true
+  }
+
+  # Validate repository/branch/path inputs against injection or accidental deletion
+  if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+    Write-Err "Format DMP_REPO tidak valid: '$Repo'. Gunakan format 'owner/repo'."
+    return
+  }
+  if (($Branch -notmatch '^[A-Za-z0-9_./-]+$') -or ($Branch -match '\.\.')) {
+    Write-Err "Format DMP_BRANCH tidak valid: '$Branch'."
+    return
+  }
+  if (-not (Test-SafeInstallDir $InstallDir)) {
+    Write-Err "DMP_INSTALL_DIR tidak aman untuk digunakan: '$InstallDir'."
+    return
+  }
+
   Write-Host ""
-  Write-Host "=== Discord Call Miniplayer Installer ===" -ForegroundColor Magenta
+  Write-Host "=== Discord Call Miniplayer Installer / Updater ===" -ForegroundColor Magenta
   Write-Host "Repository : https://github.com/$Repo ($Branch)"
   Write-Host "Target Dir : $InstallDir"
   Write-Host ""
@@ -110,8 +151,9 @@
     }
   }
 
-  # 4. Inject into Discord Desktop
+  # 4. Inject into Discord Desktop & attempt live Hot-Reload
   Write-Info "Menyuntikkan Discord Call Miniplayer ke Discord Desktop..."
+  $hotReloaded = $false
   Push-Location $InstallDir
   try {
     & node "scripts/injector.js" inject
@@ -120,13 +162,25 @@
     }
     Write-Host ""
     & node "scripts/injector.js" status
+    if (Test-Path "scripts/reload.js") {
+      Write-Host ""
+      & node "scripts/reload.js" --update
+      if ($LASTEXITCODE -eq 0) {
+        $hotReloaded = $true
+      }
+    }
   } finally {
     Pop-Location
   }
 
   Write-Host ""
-  Write-Ok "Instalasi selesai!"
-  Write-Host "Langkah terakhir: Quit penuh Discord dari System Tray (pojok kanan bawah), lalu buka kembali." -ForegroundColor Yellow
+  if ($hotReloaded) {
+    Write-Ok "Update selesai dan langsung diterapkan lewat Hot-Reload (tanpa restart Discord)!"
+  } else {
+    Write-Ok "Instalasi selesai!"
+    Write-Host "Langkah terakhir: Quit penuh Discord dari System Tray (pojok kanan bawah), lalu buka kembali." -ForegroundColor Yellow
+    Write-Host "(Mulai v2.4.0 ke atas, update berikutnya otomatis aktif via Hot-Reload tanpa restart Discord.)" -ForegroundColor Gray
+  }
   Write-Host "Untuk menghapus ekstensi kapan saja, jalankan:" -ForegroundColor Gray
   Write-Host "  irm https://raw.githubusercontent.com/$Repo/$Branch/uninstall.ps1 | iex" -ForegroundColor Gray
   Write-Host ""

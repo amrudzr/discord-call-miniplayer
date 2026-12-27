@@ -4,6 +4,8 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 
 const PIN_SCRIPT_PATH = path.resolve(__dirname, '..', '..', 'scripts', 'pin-window.ps1');
+const VALID_HWND_RE = /^\d{1,20}$/;
+const windowPinQueues = new WeakMap();
 
 function getWindowHwndDecimal(win) {
   if (!win || win.isDestroyed()) return null;
@@ -22,6 +24,14 @@ function runPinScript(hwnd, action = 'pin') {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') {
       resolve({ ok: false, result: 'UNSUPPORTED_PLATFORM' });
+      return;
+    }
+    if (typeof hwnd !== 'string' || !VALID_HWND_RE.test(hwnd)) {
+      resolve({ ok: false, result: 'INVALID_HWND' });
+      return;
+    }
+    if (action !== 'pin' && action !== 'unpin' && action !== 'status') {
+      resolve({ ok: false, result: 'INVALID_ACTION' });
       return;
     }
 
@@ -55,10 +65,11 @@ function runPinScript(hwnd, action = 'pin') {
   });
 }
 
-async function setWindowPinnedAllDesktops(win, shouldPin = true) {
-  if (!win || win.isDestroyed()) return { ok: false, result: 'WINDOW_DESTROYED' };
+function setWindowPinnedAllDesktops(win, shouldPin = true) {
+  if (!win || win.isDestroyed()) {
+    return Promise.resolve({ ok: false, result: 'WINDOW_DESTROYED' });
+  }
 
-  // Built-in Electron support (works on macOS/Linux; harmless no-op on Windows)
   try {
     win.setVisibleOnAllWorkspaces(shouldPin, { visibleOnFullScreen: true });
   } catch {
@@ -66,23 +77,55 @@ async function setWindowPinnedAllDesktops(win, shouldPin = true) {
   }
 
   if (process.platform !== 'win32') {
-    return { ok: true, result: 'ELECTRON_NATIVE' };
+    return Promise.resolve({ ok: true, result: 'ELECTRON_NATIVE' });
   }
 
   const hwnd = getWindowHwndDecimal(win);
-  if (!hwnd) {
-    return { ok: false, result: 'NO_HWND' };
+  if (!hwnd || !VALID_HWND_RE.test(hwnd)) {
+    return Promise.resolve({ ok: false, result: 'NO_HWND' });
   }
 
-  const res = await runPinScript(hwnd, shouldPin ? 'pin' : 'unpin');
-  if (!res.ok) {
-    console.warn('[DiscordMiniplayer] Virtual desktop pin status:', res.result);
+  // Coalesced per-window serial queue prevents racing powershell.exe spawns
+  let state = windowPinQueues.get(win);
+  if (!state) {
+    state = { pendingAction: null, running: null, waiters: [] };
+    windowPinQueues.set(win, state);
   }
-  return res;
+  state.pendingAction = shouldPin ? 'pin' : 'unpin';
+
+  return new Promise((resolve) => {
+    state.waiters.push(resolve);
+    if (state.running) return;
+
+    const drain = async () => {
+      let lastResult = { ok: false, result: 'EMPTY' };
+      while (state.pendingAction !== null) {
+        const action = state.pendingAction;
+        const batchWaiters = state.waiters;
+        state.pendingAction = null;
+        state.waiters = [];
+
+        lastResult = await runPinScript(hwnd, action);
+        if (!lastResult.ok) {
+          console.warn('[DiscordMiniplayer] Virtual desktop pin status:', lastResult.result);
+        }
+        for (const w of batchWaiters) {
+          w(lastResult);
+        }
+      }
+      state.running = null;
+      if (state.pendingAction === null && state.waiters.length === 0) {
+        windowPinQueues.delete(win);
+      }
+    };
+
+    state.running = drain();
+  });
 }
 
 module.exports = {
   PIN_SCRIPT_PATH,
+  VALID_HWND_RE,
   getWindowHwndDecimal,
   setWindowPinnedAllDesktops,
 };

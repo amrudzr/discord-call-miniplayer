@@ -49,37 +49,58 @@ public static class VirtualDesktopPinHelper {
         void UnpinView([MarshalAs(UnmanagedType.IUnknown)] object applicationView);
     }
 
-    public static string Execute(long hwndVal, string action) {
-        IntPtr hwnd = new IntPtr(hwndVal);
-        Type shellType = Type.GetTypeFromCLSID(CLSID_ImmersiveShell);
-        IServiceProvider10 shell = (IServiceProvider10)Activator.CreateInstance(shellType);
-
-        Guid svcView = IID_IApplicationViewCollection;
-        Guid iidView = IID_IApplicationViewCollection;
-        IApplicationViewCollection viewCollection = (IApplicationViewCollection)shell.QueryService(ref svcView, ref iidView);
-
-        Guid svcPinned = CLSID_VirtualDesktopPinnedApps;
-        Guid iidPinned = IID_IVirtualDesktopPinnedApps;
-        IVirtualDesktopPinnedApps pinnedApps = (IVirtualDesktopPinnedApps)shell.QueryService(ref svcPinned, ref iidPinned);
-
-        object view;
-        int hr = viewCollection.GetViewForHwnd(hwnd, out view);
-        if (hr != 0 || view == null) {
-            return "NO_VIEW:" + hr;
+    private static void SafeRelease(object comObj) {
+        if (comObj != null && Marshal.IsComObject(comObj)) {
+            try {
+                Marshal.FinalReleaseComObject(comObj);
+            } catch {
+                // ignore
+            }
         }
+    }
 
-        if (action == "pin") {
-            if (!pinnedApps.IsViewPinned(view)) {
-                pinnedApps.PinView(view);
+    public static string Execute(long hwndVal, string action) {
+        IServiceProvider10 shell = null;
+        IApplicationViewCollection viewCollection = null;
+        IVirtualDesktopPinnedApps pinnedApps = null;
+        object view = null;
+
+        try {
+            IntPtr hwnd = new IntPtr(hwndVal);
+            Type shellType = Type.GetTypeFromCLSID(CLSID_ImmersiveShell);
+            shell = (IServiceProvider10)Activator.CreateInstance(shellType);
+
+            Guid svcView = IID_IApplicationViewCollection;
+            Guid iidView = IID_IApplicationViewCollection;
+            viewCollection = (IApplicationViewCollection)shell.QueryService(ref svcView, ref iidView);
+
+            Guid svcPinned = CLSID_VirtualDesktopPinnedApps;
+            Guid iidPinned = IID_IVirtualDesktopPinnedApps;
+            pinnedApps = (IVirtualDesktopPinnedApps)shell.QueryService(ref svcPinned, ref iidPinned);
+
+            int hr = viewCollection.GetViewForHwnd(hwnd, out view);
+            if (hr != 0 || view == null) {
+                return "NO_VIEW:" + hr;
             }
-            return pinnedApps.IsViewPinned(view) ? "PINNED" : "PIN_FAILED";
-        } else if (action == "unpin") {
-            if (pinnedApps.IsViewPinned(view)) {
-                pinnedApps.UnpinView(view);
+
+            if (action == "pin") {
+                if (!pinnedApps.IsViewPinned(view)) {
+                    pinnedApps.PinView(view);
+                }
+                return pinnedApps.IsViewPinned(view) ? "PINNED" : "PIN_FAILED";
+            } else if (action == "unpin") {
+                if (pinnedApps.IsViewPinned(view)) {
+                    pinnedApps.UnpinView(view);
+                }
+                return pinnedApps.IsViewPinned(view) ? "UNPIN_FAILED" : "UNPINNED";
+            } else {
+                return pinnedApps.IsViewPinned(view) ? "PINNED" : "UNPINNED";
             }
-            return pinnedApps.IsViewPinned(view) ? "UNPIN_FAILED" : "UNPINNED";
-        } else {
-            return pinnedApps.IsViewPinned(view) ? "PINNED" : "UNPINNED";
+        } finally {
+            SafeRelease(view);
+            SafeRelease(pinnedApps);
+            SafeRelease(viewCollection);
+            SafeRelease(shell);
         }
     }
 }

@@ -3,6 +3,31 @@
 All notable changes to **Discord Call Miniplayer** are documented in this file.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-28
+
+### Added
+- **Hot-Reload Update Tanpa Restart Discord**: Memisahkan supervisor permanen (`src/main/index.js`) dari controller reloadable (`src/main/controller.js`) dengan watcher `.reload-trigger` (`fs.watch`, 0% CPU idle), plus perintah `npm run reload` (`scripts/reload.js`) dan integrasi otomatis di `install.ps1`.
+- **Dokumentasi & Paket Rilis**: Menyederhanakan `README.md` dalam Bahasa Indonesia penuh dengan badge lengkap (*Release*, *Downloads*, *Stars*, *CI*, *License*, *Windows*, *Zero Dependencies*), panduan lengkap **Instalasi**, **Update**, dan **Delete / Uninstall**, demo sinematik baru tanpa teks overlay (`docs/assets/demo.gif`), serta lampiran arsip rilis `discord-call-miniplayer-v2.4.0.zip`.
+- **Instant Custom CSS Ping Tooltips**: Mengganti native `title` dengan `data-tooltip` CSS yang tampil instan saat hover meskipun window miniplayer sedang unfocused.
+- **Kontrak Keamanan & Modul Geometri Murni**: Menambahkan `src/shared/ipc-contract.js` (whitelist aksi, validator shortcut bermodifier, sanitizer SDP/ICE `sessionId`) dan `src/main/window-geometry.js` (bebas Electron, tercakup unit test).
+- **Resolusi Nama User DM Asli**: Menambahkan pembacaan `SelectedChannelStore`, `ChannelStore`, dan `UserStore` di `discord-bridge.js` sehingga call DM 1-on-1 selalu menampilkan nama user lawan sebenarnya (bukan `"Direct Messages"` maupun `"Stream 1/2"`).
+
+### Changed
+- **Pure Compact Mode**: Menghapus tombol & logika toggle Compact/Expanded; kini miniplayer beroperasi dalam 1 mode tunggal (`264×214` video, `292×78` audio-only).
+- **Top Bar Lebih Lega & Nyaman Diklik**: Tombol drag titik tiga (`⋯`) di tengah atas sejajar horizontal dengan **`[⚙ Setting]` · `[↗ Buka Discord]` · `[✕ Close]`** (`22×22px`, tinggi top bar `24px`).
+- **Dropdown Media Titik Tiga Vertikal (`⋮`)**: Menggabungkan **Camera**, **Share Screen**, dan **Video Panel** ke dalam 1 tombol `⋮` yang membuka dropdown inline (`+44px`) lengkap dengan indikator titik hijau saat kamera/screen aktif.
+- **Pill Ping & Timer Ultra-Transparan**: Pill **`[📶 08:23]`** di pojok kanan bawah video dibuat ultra-transparan (`rgba(0, 0, 0, 0.14)`, tanpa border) namun tetap tajam terbaca dengan `text-shadow` & `drop-shadow`.
+- **Unified Settings & Shortcuts Drawer (`⚙`)**: Menggabungkan **Opacity Slider**, **All Desk**, dan **8 Global Shortcuts** ke dalam satu dropdown pengaturan terpadu.
+- **Clean Video-First UI**: Nama user lawan tampil di **pojok kiri atas video saat hover**; teks `Stream 1/2`, tombol `Fill/Fit`, `Self On/Off`, dan ping lawan dihapus; kamera & Share Screen sendiri selalu dikecualikan; chevron `‹` / `›` muncul saat hover khusus jika ada `>1` video lawan, lengkap dengan stream affinity pinning (`preferredVideoKey` + `userSwitched`).
+- **Optimasi Performa & Kualitas**: Single-pass cached DOM lookup, `WeakMap` cache untuk klasifikasi video, adaptive polling (`650ms` aktif / `2000ms` idle) tanpa overlap, `saveConfigAsync` atomik non-blocking, timer `1000ms` lifecycle-aware, diffed rendering shortcuts drawer, dan WebRTC `sessionId` + listener `track.ended`.
+
+### Security
+- Validasi ketat `event.sender` pada seluruh listener `ipcMain`, token-guarded dispatcher di `discord-bridge.js`, `sandbox: true` + blokir `will-navigate`/`will-attach-webview`/`setWindowOpenHandler`, strict `Content-Security-Policy` di `index.html`, penolakan global shortcut tunggal tanpa modifier, validasi HWND & serialisasi COM di `win-desktop-pin.js` + `FinalReleaseComObject` di `pin-window.ps1`, serta validasi regex `$Repo`/`$Branch` & guard direktori root pada `install.ps1`/`uninstall.ps1`.
+
+### Fixed
+- **Bug Share Screen Sendiri Mengambil Alih Kamera Lawan**: `classifyVideoElement()` mendeteksi Share Screen lokal secara deterministik lewat `track.label` Chromium (`screen:`/`window:`), `displaySurface`, tombol `Stop Streaming` tile, dan `UserStore`/`ApplicationStreamingStore`.
+- **Pembacaan Ping `RTCConnectionStore`**: Memperbaiki lookup webpack agar mendukung properti ekspor modern dan retry lazy setiap 10 detik, plus fallback scan ancestor DOM.
+
 ## [2.3.1] - 2026-12-27
 
 ### Fixed

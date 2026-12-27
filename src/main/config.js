@@ -3,13 +3,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-
-const SIZE_LIMITS = Object.freeze({
-  minWidth: 220,
-  maxWidth: 720,
-  minVideoHeight: 96,
-  maxVideoHeight: 460,
-});
+const crypto = require('node:crypto');
+const { isValidAccelerator } = require('../shared/ipc-contract');
+const { SIZE_LIMITS, clampCustomDimension } = require('./window-geometry');
 
 const DEFAULT_SHORTCUTS = Object.freeze({
   toggleMiniplayer: 'CommandOrControl+Shift+M',
@@ -18,7 +14,6 @@ const DEFAULT_SHORTCUTS = Object.freeze({
   toggleCamera: 'CommandOrControl+Alt+V',
   toggleScreenShare: 'CommandOrControl+Alt+G',
   toggleVideoPanel: 'CommandOrControl+Alt+H',
-  toggleOwnVideo: 'CommandOrControl+Alt+O',
   nextVideo: 'CommandOrControl+Alt+Right',
   disconnect: 'CommandOrControl+Alt+L',
 });
@@ -29,15 +24,14 @@ const DEFAULT_CONFIG = Object.freeze({
   customWidth: null,
   customVideoHeight: null,
   opacity: 0.94,
-  compact: false,
   autoShowOnCall: true,
   pinAllDesktops: true,
   alwaysOnTop: true,
   showVideo: true,
-  hideOwnVideo: false,
-  videoFit: 'cover',
   shortcuts: { ...DEFAULT_SHORTCUTS },
 });
+
+const asyncWriteQueues = new Map();
 
 function getConfigDir(appDataOverride) {
   const base =
@@ -51,17 +45,18 @@ function getConfigPath(appDataOverride) {
   return path.join(getConfigDir(appDataOverride), 'config.json');
 }
 
+function getReloadTriggerPath(appDataOverride) {
+  return path.join(getConfigDir(appDataOverride), '.reload-trigger');
+}
+
+function getSupervisorStatePath(appDataOverride) {
+  return path.join(getConfigDir(appDataOverride), '.supervisor-state.json');
+}
+
 function clampOpacity(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return DEFAULT_CONFIG.opacity;
   return Math.min(1, Math.max(0.3, Math.round(num * 100) / 100));
-}
-
-function clampCustomDimension(value, min, max) {
-  if (value === null || value === undefined) return null;
-  const num = Number(value);
-  if (!Number.isFinite(num)) return null;
-  return Math.min(max, Math.max(min, Math.round(num)));
 }
 
 function sanitizeShortcuts(raw) {
@@ -71,7 +66,7 @@ function sanitizeShortcuts(raw) {
     const val = raw[key];
     if (typeof val === 'string') {
       const trimmed = val.trim();
-      if (trimmed.length > 0 && trimmed.length <= 64) {
+      if (isValidAccelerator(trimmed)) {
         out[key] = trimmed;
       }
     }
@@ -97,13 +92,10 @@ function sanitizeConfig(raw) {
       SIZE_LIMITS.maxVideoHeight
     ),
     opacity: clampOpacity(raw.opacity),
-    compact: Boolean(raw.compact),
     autoShowOnCall: raw.autoShowOnCall !== undefined ? Boolean(raw.autoShowOnCall) : true,
     pinAllDesktops: raw.pinAllDesktops !== undefined ? Boolean(raw.pinAllDesktops) : true,
     alwaysOnTop: raw.alwaysOnTop !== undefined ? Boolean(raw.alwaysOnTop) : true,
     showVideo: raw.showVideo !== undefined ? Boolean(raw.showVideo) : true,
-    hideOwnVideo: Boolean(raw.hideOwnVideo),
-    videoFit: raw.videoFit === 'contain' ? 'contain' : 'cover',
     shortcuts: sanitizeShortcuts(raw.shortcuts),
   };
 }
@@ -120,6 +112,50 @@ function loadConfig(configPath = getConfigPath()) {
   }
 }
 
+function makeTempPath(filePath) {
+  return `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+}
+
+function atomicWriteSync(filePath, content) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = makeTempPath(filePath);
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    fs.writeFileSync(filePath, content, 'utf8');
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function atomicWriteAsync(filePath, content) {
+  const dir = path.dirname(filePath);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmpPath = makeTempPath(filePath);
+  await fs.promises.writeFile(tmpPath, content, 'utf8');
+  try {
+    await fs.promises.rename(tmpPath, filePath);
+  } catch {
+    await fs.promises.writeFile(filePath, content, 'utf8');
+    try {
+      await fs.promises.unlink(tmpPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function saveConfigSnapshot(snapshot, configPath = getConfigPath()) {
+  const sanitized = sanitizeConfig(snapshot);
+  atomicWriteSync(configPath, JSON.stringify(sanitized, null, 2));
+  return sanitized;
+}
+
 function saveConfig(partial, configPath = getConfigPath()) {
   const current = loadConfig(configPath);
   const nextShortcuts =
@@ -127,10 +163,47 @@ function saveConfig(partial, configPath = getConfigPath()) {
       ? { ...current.shortcuts, ...partial.shortcuts }
       : current.shortcuts;
   const merged = sanitizeConfig({ ...current, ...partial, shortcuts: nextShortcuts });
-  const dir = path.dirname(configPath);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(configPath, JSON.stringify(merged, null, 2), 'utf8');
+  atomicWriteSync(configPath, JSON.stringify(merged, null, 2));
   return merged;
+}
+
+function saveConfigAsync(snapshot, configPath = getConfigPath()) {
+  const sanitized = sanitizeConfig(snapshot);
+  const serialized = JSON.stringify(sanitized, null, 2);
+
+  let state = asyncWriteQueues.get(configPath);
+  if (!state) {
+    state = { pendingContent: null, running: null, waiters: [] };
+    asyncWriteQueues.set(configPath, state);
+  }
+
+  state.pendingContent = serialized;
+
+  return new Promise((resolve, reject) => {
+    state.waiters.push({ resolve, reject, sanitized });
+    if (state.running) return;
+
+    const drain = async () => {
+      while (state.pendingContent !== null) {
+        const content = state.pendingContent;
+        const batchWaiters = state.waiters;
+        state.pendingContent = null;
+        state.waiters = [];
+        try {
+          await atomicWriteAsync(configPath, content);
+          for (const w of batchWaiters) w.resolve(w.sanitized);
+        } catch (err) {
+          for (const w of batchWaiters) w.reject(err);
+        }
+      }
+      state.running = null;
+      if (state.pendingContent === null && state.waiters.length === 0) {
+        asyncWriteQueues.delete(configPath);
+      }
+    };
+
+    state.running = drain();
+  });
 }
 
 module.exports = {
@@ -139,10 +212,14 @@ module.exports = {
   DEFAULT_CONFIG,
   getConfigDir,
   getConfigPath,
+  getReloadTriggerPath,
+  getSupervisorStatePath,
   clampOpacity,
   clampCustomDimension,
   sanitizeShortcuts,
   sanitizeConfig,
   loadConfig,
   saveConfig,
+  saveConfigSnapshot,
+  saveConfigAsync,
 };

@@ -5,11 +5,44 @@
 & {
   $ErrorActionPreference = "Stop"
 
-  $InstallDir = if ($env:DMP_INSTALL_DIR) { $env:DMP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "discord-call-miniplayer" }
+  $InstallDir = if ($env:DMP_INSTALL_DIR) { $env:DMP_INSTALL_DIR.Trim() } else { Join-Path $env:LOCALAPPDATA "discord-call-miniplayer" }
 
   function Write-Info([string]$msg) { Write-Host "[INFO] $msg" -ForegroundColor Cyan }
   function Write-Ok([string]$msg) { Write-Host "[OK]   $msg" -ForegroundColor Green }
   function Write-Warn([string]$msg) { Write-Host "[WARN] $msg" -ForegroundColor Yellow }
+  function Write-Err([string]$msg) { Write-Host "[ERR]  $msg" -ForegroundColor Red }
+
+  function Test-SafeInstallDir([string]$targetDir) {
+    if ([string]::IsNullOrWhiteSpace($targetDir)) { return $false }
+    if (-not [System.IO.Path]::IsPathRooted($targetDir)) { return $false }
+    $full = [System.IO.Path]::GetFullPath($targetDir).TrimEnd('\', '/')
+    $segments = $full -split '[\\/]'
+    if ($segments.Length -lt 3) { return $false }
+
+    $blocked = @(
+      $env:SystemRoot,
+      $env:ProgramFiles,
+      ${env:ProgramFiles(x86)},
+      $env:USERPROFILE,
+      $env:LOCALAPPDATA,
+      $env:APPDATA,
+      $env:TEMP
+    )
+    foreach ($b in $blocked) {
+      if (-not [string]::IsNullOrWhiteSpace($b)) {
+        $bf = [System.IO.Path]::GetFullPath($b).TrimEnd('\', '/')
+        if ($full.Equals($bf, [System.StringComparison]::OrdinalIgnoreCase)) {
+          return $false
+        }
+      }
+    }
+    return $true
+  }
+
+  if (-not (Test-SafeInstallDir $InstallDir)) {
+    Write-Err "DMP_INSTALL_DIR tidak aman untuk dihapus: '$InstallDir'."
+    return
+  }
 
   Write-Host ""
   Write-Host "=== Discord Call Miniplayer Uninstaller ===" -ForegroundColor Magenta

@@ -2,41 +2,39 @@
   const shell = document.getElementById('shell');
   const btnDragHandle = document.getElementById('btnDragHandle');
   const resizeHandle = document.getElementById('resizeHandle');
-  const channelNameEl = document.getElementById('channelName');
-  const subtitleEl = document.getElementById('subtitle');
-  const timerEl = document.getElementById('timer');
-  const myPingWrap = document.getElementById('myPingWrap');
-  const peerPingWrap = document.getElementById('peerPingWrap');
-
-  const videoStage = document.getElementById('videoStage');
-  const videoFeed = document.getElementById('videoFeed');
-  const videoPlaceholder = document.getElementById('videoPlaceholder');
-  const videoLabel = document.getElementById('videoLabel');
-  const btnPrevVideo = document.getElementById('btnPrevVideo');
-  const btnNextVideo = document.getElementById('btnNextVideo');
-  const btnOwnVideo = document.getElementById('btnOwnVideo');
-  const btnFit = document.getElementById('btnFit');
 
   const btnSettings = document.getElementById('btnSettings');
-  const btnShortcuts = document.getElementById('btnShortcuts');
   const btnFocus = document.getElementById('btnFocus');
-  const btnCompact = document.getElementById('btnCompact');
   const btnHide = document.getElementById('btnHide');
+
+  const channelNameEl = document.getElementById('channelName');
+  const audioMyPingWrap = document.getElementById('audioMyPingWrap');
+  const audioTimerEl = document.getElementById('audioTimer');
+
+  const videoStage = document.getElementById('videoStage');
+  const videoSlots = document.getElementById('videoSlots');
+  const videoPlaceholder = document.getElementById('videoPlaceholder');
+  const videoUserLabel = document.getElementById('videoUserLabel');
+  const btnPrevVideo = document.getElementById('btnPrevVideo');
+  const btnNextVideo = document.getElementById('btnNextVideo');
+  const videoMyPingWrap = document.getElementById('videoMyPingWrap');
+  const videoTimerEl = document.getElementById('videoTimer');
 
   const btnMute = document.getElementById('btnMute');
   const btnDeafen = document.getElementById('btnDeafen');
+  const btnMore = document.getElementById('btnMore');
+  const moreActiveDot = document.getElementById('moreActiveDot');
+  const btnLeave = document.getElementById('btnLeave');
+
+  const moreDrawer = document.getElementById('moreDrawer');
   const btnCamera = document.getElementById('btnCamera');
   const btnScreenShare = document.getElementById('btnScreenShare');
   const btnVideoPanel = document.getElementById('btnVideoPanel');
-  const btnLeave = document.getElementById('btnLeave');
 
   const settingsDrawer = document.getElementById('settingsDrawer');
   const opacitySlider = document.getElementById('opacitySlider');
   const opacityValue = document.getElementById('opacityValue');
-  const btnOwnVideoInline = document.getElementById('btnOwnVideoInline');
   const btnPin = document.getElementById('btnPin');
-
-  const shortcutsDrawer = document.getElementById('shortcutsDrawer');
   const shortcutsList = document.getElementById('shortcutsList');
   const btnResetShortcuts = document.getElementById('btnResetShortcuts');
 
@@ -47,28 +45,33 @@
     ['toggleCamera', 'Camera On / Off'],
     ['toggleScreenShare', 'Share Screen'],
     ['toggleVideoPanel', 'Show / Hide Video'],
-    ['toggleOwnVideo', 'Show / Hide Own Cam'],
     ['nextVideo', 'Next Video Feed'],
     ['disconnect', 'Leave Call'],
   ];
 
+  const GENERIC_NAME_RE =
+    /^(?:voice connected|terhubung ke suara|direct messages?|pesan langsung|discord call|stream\s+\d+|video|not in call)$/i;
+
   let currentState = { inCall: false };
-  let currentVideoMeta = { active: false, index: 0, count: 0, label: '', isOwn: false };
+  let currentVideoMeta = { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
   let currentSettings = {
     opacity: 0.94,
-    compact: false,
     pinAllDesktops: true,
     showVideo: true,
-    hideOwnVideo: false,
-    videoFit: 'cover',
     shortcuts: {},
     settingsOpen: false,
-    shortcutsOpen: false,
+    moreOpen: false,
   };
   let recordingKey = null;
   let receiverPc = null;
+  let activeSessionId = null;
+  let resyncTimer = null;
+  let timerInterval = null;
+  const videoElementsByStreamId = new Map();
+  const shortcutButtons = new Map();
+  let shortcutsBuilt = false;
 
-  // --- Drag ONLY via Three-Dots Button (Hand Cursor) ---
+  // --- Drag ONLY via Top-Center Three-Dots Button (Hand Cursor) ---
   let isDragging = false;
   btnDragHandle.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
@@ -122,8 +125,54 @@
     window.miniplayerAPI.resetSize();
   });
 
-  // --- Low-Latency, Real-Time Native WebRTC Receiver ---
+  // --- Low-Latency, Session-Safe Native WebRTC Receiver ---
+  function clearResyncTimer() {
+    if (resyncTimer) {
+      clearTimeout(resyncTimer);
+      resyncTimer = null;
+    }
+  }
+
+  function scheduleDebouncedResync() {
+    if (resyncTimer) return;
+    resyncTimer = setTimeout(() => {
+      resyncTimer = null;
+      window.miniplayerAPI.requestVideoResync();
+    }, 350);
+  }
+
+  function syncVideoSlots() {
+    const streams = Array.isArray(currentVideoMeta.streams) ? currentVideoMeta.streams : [];
+    const idx = Number.isInteger(currentVideoMeta.index) ? currentVideoMeta.index : 0;
+    const activeMeta = streams[idx] || null;
+    const targetStreamId = activeMeta ? activeMeta.streamId : null;
+
+    let anyActive = false;
+    for (const [streamId, el] of videoElementsByStreamId.entries()) {
+      const meta = streams.find((s) => s.streamId === streamId) || null;
+      const isMirrored = meta
+        ? Boolean(meta.mirrored)
+        : videoElementsByStreamId.size === 1 && Boolean(currentVideoMeta.mirrored);
+      const isActive = targetStreamId ? streamId === targetStreamId : !anyActive;
+
+      el.classList.toggle('mirrored', isMirrored);
+      el.classList.toggle('active', isActive);
+      if (isActive) anyActive = true;
+    }
+
+    // Fallback: if streamId metadata hasn't matched any mounted slot yet, activate first slot
+    if (!anyActive && videoElementsByStreamId.size > 0) {
+      const firstEl = videoElementsByStreamId.values().next().value;
+      if (firstEl) {
+        firstEl.classList.add('active');
+        firstEl.classList.toggle('mirrored', Boolean(currentVideoMeta.mirrored));
+      }
+    }
+  }
+
   function closeReceiver() {
+    clearResyncTimer();
+    activeSessionId = null;
     if (receiverPc) {
       try {
         receiverPc.close();
@@ -132,9 +181,12 @@
       }
       receiverPc = null;
     }
-    if (videoFeed.srcObject) {
-      videoFeed.srcObject = null;
+    for (const el of videoElementsByStreamId.values()) {
+      el.srcObject = null;
+      el.remove();
     }
+    videoElementsByStreamId.clear();
+    videoSlots.innerHTML = '';
     videoPlaceholder.classList.remove('hidden');
   }
 
@@ -145,13 +197,16 @@
   }
 
   window.miniplayerAPI.onWebRTCOffer(async (offer) => {
+    if (!offer || typeof offer.sdp !== 'string') return;
     closeReceiver();
+    const sessionId = Number.isInteger(offer.sessionId) ? offer.sessionId : null;
+    activeSessionId = sessionId;
+
     try {
       const pc = new RTCPeerConnection({ iceServers: [] });
       receiverPc = pc;
 
       pc.ontrack = (event) => {
-        // Zero jitter buffer & zero playout delay so video stays real-time synced with Discord
         if (event.receiver) {
           if ('jitterBufferTarget' in event.receiver) {
             try {
@@ -168,26 +223,40 @@
             }
           }
         }
-        if (event.streams && event.streams[0]) {
-          videoFeed.srcObject = event.streams[0];
-        } else {
-          videoFeed.srcObject = new MediaStream([event.track]);
+        const stream =
+          event.streams && event.streams[0]
+            ? event.streams[0]
+            : new MediaStream([event.track]);
+        const streamId = stream.id || event.track.id || String(videoElementsByStreamId.size);
+        let el = videoElementsByStreamId.get(streamId);
+        if (!el) {
+          el = document.createElement('video');
+          el.className = 'video-feed';
+          el.autoplay = true;
+          el.muted = true;
+          el.playsInline = true;
+          videoSlots.appendChild(el);
+          videoElementsByStreamId.set(streamId, el);
         }
-        videoFeed.play().catch(() => {});
+        el.srcObject = stream;
+        el.play().catch(() => {});
         videoPlaceholder.classList.add('hidden');
+        syncVideoSlots();
       };
 
       pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          window.miniplayerAPI.sendWebRTCIce(
-            event.candidate.toJSON ? event.candidate.toJSON() : event.candidate
-          );
+        if (event.candidate && receiverPc === pc && activeSessionId === sessionId) {
+          const json = event.candidate.toJSON ? event.candidate.toJSON() : event.candidate;
+          window.miniplayerAPI.sendWebRTCIce({ sessionId, candidate: json });
         }
       };
 
       pc.oniceconnectionstatechange = () => {
-        if (receiverPc === pc && (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected')) {
-          window.miniplayerAPI.requestVideoResync();
+        if (
+          receiverPc === pc &&
+          (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected')
+        ) {
+          scheduleDebouncedResync();
         }
       };
 
@@ -197,19 +266,35 @@
           sdp: applyRemoteBandwidthSdp(offer.sdp),
         })
       );
+      if (receiverPc !== pc || activeSessionId !== sessionId) return;
+
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      window.miniplayerAPI.sendWebRTCAnswer({
+      if (receiverPc !== pc || activeSessionId !== sessionId) return;
+
+      const answerPayload = {
         type: pc.localDescription.type,
         sdp: pc.localDescription.sdp,
-      });
+      };
+      if (sessionId !== null) answerPayload.sessionId = sessionId;
+      window.miniplayerAPI.sendWebRTCAnswer(answerPayload);
     } catch {
       closeReceiver();
     }
   });
 
-  window.miniplayerAPI.onWebRTCIce(async (candidate) => {
-    if (!receiverPc || !candidate) return;
+  window.miniplayerAPI.onWebRTCIce(async (payload) => {
+    if (!receiverPc || !payload) return;
+    if (
+      payload.sessionId !== undefined &&
+      payload.sessionId !== null &&
+      activeSessionId !== null &&
+      payload.sessionId !== activeSessionId
+    ) {
+      return;
+    }
+    const candidate =
+      payload.candidate && typeof payload.candidate === 'object' ? payload.candidate : payload;
     try {
       await receiverPc.addIceCandidate(new RTCIceCandidate(candidate));
     } catch {
@@ -221,7 +306,7 @@
     closeReceiver();
   });
 
-  // --- UI Formatting & Rendering ---
+  // --- UI Formatting & Lifecycle-Aware Timer ---
   function formatDuration(ms) {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
     const hrs = Math.floor(totalSec / 3600);
@@ -232,13 +317,23 @@
   }
 
   function updateTimer() {
-    if (currentState.inCall && currentState.connectedAt) {
-      timerEl.textContent = formatDuration(Date.now() - currentState.connectedAt);
-      timerEl.style.display = 'inline';
-    } else {
-      timerEl.textContent = '00:00';
-      timerEl.style.display = 'none';
+    const active = Boolean(currentState.inCall && currentState.connectedAt);
+    const text = active ? formatDuration(Date.now() - currentState.connectedAt) : '00:00';
+    audioTimerEl.textContent = text;
+    videoTimerEl.textContent = text;
+    audioTimerEl.style.display = active ? 'inline' : 'none';
+    videoTimerEl.style.display = active ? 'inline' : 'none';
+  }
+
+  function syncTimerLifecycle() {
+    const shouldTick = Boolean(currentState.inCall && currentState.connectedAt);
+    if (shouldTick && !timerInterval) {
+      timerInterval = setInterval(updateTimer, 1000);
+    } else if (!shouldTick && timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
     }
+    updateTimer();
   }
 
   function formatAcceleratorForDisplay(accel) {
@@ -267,12 +362,10 @@
     return parts.join('+');
   }
 
-  function renderShortcutsDrawer() {
-    shortcutsDrawer.classList.toggle('hidden', !currentSettings.shortcutsOpen);
-    btnShortcuts.classList.toggle('active', Boolean(currentSettings.shortcutsOpen));
-    if (!currentSettings.shortcutsOpen) return;
-
-    shortcutsList.innerHTML = '';
+  function ensureShortcutsBuilt() {
+    if (shortcutsBuilt) return;
+    shortcutsBuilt = true;
+    const frag = document.createDocumentFragment();
     for (const [key, label] of SHORTCUT_LABELS) {
       const row = document.createElement('div');
       row.className = 'shortcut-row';
@@ -282,21 +375,44 @@
 
       const btn = document.createElement('button');
       btn.className = 'shortcut-key-btn';
-      if (recordingKey === key) {
-        btn.classList.add('recording');
-        btn.textContent = 'Tekan tombol…';
-      } else {
-        btn.textContent = formatAcceleratorForDisplay(currentSettings.shortcuts[key]);
-      }
-
       btn.addEventListener('click', () => {
         recordingKey = recordingKey === key ? null : key;
-        renderShortcutsDrawer();
+        renderSettingsDrawer();
       });
 
       row.appendChild(nameSpan);
       row.appendChild(btn);
-      shortcutsList.appendChild(row);
+      frag.appendChild(row);
+      shortcutButtons.set(key, btn);
+    }
+    shortcutsList.appendChild(frag);
+  }
+
+  function renderSettingsDrawer() {
+    const open = Boolean(currentSettings.settingsOpen);
+    settingsDrawer.classList.toggle('hidden', !open);
+    btnSettings.classList.toggle('active', open);
+    if (!open) return;
+
+    const pct = Math.round((currentSettings.opacity ?? 0.94) * 100);
+    opacitySlider.value = String(pct);
+    opacityValue.textContent = `${pct}%`;
+
+    btnPin.classList.toggle('active', Boolean(currentSettings.pinAllDesktops));
+    btnPin.textContent = currentSettings.pinAllDesktops ? 'All Desk' : '1 Desk';
+
+    ensureShortcutsBuilt();
+    for (const [key] of SHORTCUT_LABELS) {
+      const btn = shortcutButtons.get(key);
+      if (!btn) continue;
+      const isRec = recordingKey === key;
+      btn.classList.toggle('recording', isRec);
+      const nextText = isRec
+        ? 'Tekan tombol…'
+        : formatAcceleratorForDisplay(currentSettings.shortcuts[key]);
+      if (btn.textContent !== nextText) {
+        btn.textContent = nextText;
+      }
     }
   }
 
@@ -306,7 +422,7 @@
     e.stopPropagation();
     if (e.key === 'Escape') {
       recordingKey = null;
-      renderShortcutsDrawer();
+      renderSettingsDrawer();
       return;
     }
     const accel = buildAcceleratorFromEvent(e);
@@ -314,63 +430,72 @@
     const targetKey = recordingKey;
     recordingKey = null;
     window.miniplayerAPI.updateShortcut(targetKey, accel);
-    renderShortcutsDrawer();
+    renderSettingsDrawer();
   });
 
+  function cleanName(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    return GENERIC_NAME_RE.test(trimmed) ? '' : trimmed;
+  }
+
   function render() {
-    shell.classList.toggle('compact', Boolean(currentSettings.compact));
-
-    // Channel text
-    channelNameEl.textContent = currentState.inCall
-      ? currentState.channelName || 'Voice Connected'
-      : 'Not in call';
-    subtitleEl.textContent = currentState.inCall
-      ? currentState.subtitle || 'Discord Call'
-      : 'Ctrl+Shift+M to toggle';
-
-    // My Ping WiFi (header)
-    const myLevel = currentState.myPingLevel || 'unknown';
-    myPingWrap.className = `wifi-badge ${myLevel}`;
-    myPingWrap.title =
-      currentState.myPingMs !== null && currentState.myPingMs !== undefined
-        ? `My Ping: ${currentState.myPingMs} ms`
-        : currentState.inCall
-        ? 'My Ping: Connected'
-        : 'My Ping: --';
-
-    // Peer Ping WiFi (top-left corner of video stage)
-    const peerLevel = currentState.peerQualityLevel || 'unknown';
-    peerPingWrap.className = `wifi-badge peer-ping-corner ${peerLevel}`;
-    peerPingWrap.title = currentState.inCall
-      ? `Peer Connection: ${currentState.peerQualityLabel || 'Good'}`
-      : 'Peer Connection: --';
-
-    // Video stage visibility (remains visible in compact mode when video is active)
     const showStage =
       currentSettings.showVideo &&
       currentState.inCall &&
       (currentState.visibleVideoCount || 0) > 0;
-    shell.classList.toggle('has-video', showStage);
-    videoStage.classList.toggle('hidden', !showStage);
-    videoFeed.className = `video-feed ${currentSettings.videoFit === 'contain' ? 'contain' : 'cover'}`;
-    btnFit.textContent = currentSettings.videoFit === 'contain' ? 'Contain' : 'Cover';
 
+    shell.classList.toggle('has-video', showStage);
+
+    // Real peer / channel name (never "Direct Messages" or "Stream 1/2")
+    const peerLabel = cleanName(currentVideoMeta.label) || cleanName(currentState.channelName);
+    channelNameEl.textContent = currentState.inCall
+      ? peerLabel || 'Discord Call'
+      : 'Not in call';
+
+    videoUserLabel.textContent = peerLabel;
+    videoUserLabel.classList.toggle('hidden', !peerLabel);
+
+    // Single connection indicator (OUR OWN ping only)
+    const myLevel = currentState.myPingLevel || 'unknown';
+    const myPingText =
+      currentState.myPingMs !== null && currentState.myPingMs !== undefined
+        ? `My Ping: ${currentState.myPingMs} ms`
+        : currentState.inCall
+        ? 'My Ping: Connected (reading…)'
+        : 'My Ping: --';
+
+    audioMyPingWrap.className = `wifi-badge audio-ping-badge ${myLevel}`;
+    audioMyPingWrap.setAttribute('data-tooltip', myPingText);
+    audioMyPingWrap.setAttribute('aria-label', myPingText);
+
+    videoMyPingWrap.className = `wifi-badge video-ping-badge ${myLevel}`;
+    videoMyPingWrap.setAttribute('data-tooltip', myPingText);
+    videoMyPingWrap.setAttribute('aria-label', myPingText);
+
+    // Video Stage & instant per-slot view switch (>1 remote video only)
+    videoStage.classList.toggle('hidden', !showStage);
+    if (showStage) {
+      syncVideoSlots();
+    }
     const count = currentVideoMeta.count || currentState.visibleVideoCount || 0;
-    const labelText = currentVideoMeta.label || 'Stream';
-    videoLabel.textContent =
-      count > 1 ? `${labelText} (${currentVideoMeta.index + 1}/${count})` : labelText;
     btnPrevVideo.classList.toggle('hidden', count <= 1);
     btnNextVideo.classList.toggle('hidden', count <= 1);
-    btnOwnVideo.classList.toggle('active', !currentSettings.hideOwnVideo);
-    btnOwnVideo.textContent = currentSettings.hideOwnVideo ? 'Self Off' : 'Self On';
 
-    // Slashed dual-state buttons
+    // Main controls (Mute, Deafen, More ⋮, Leave)
     btnMute.classList.toggle('is-off', Boolean(currentState.muted));
     btnMute.classList.toggle('active-danger', Boolean(currentState.muted));
 
     btnDeafen.classList.toggle('is-off', Boolean(currentState.deafened));
     btnDeafen.classList.toggle('active-danger', Boolean(currentState.deafened));
 
+    const moreOpen = Boolean(currentSettings.moreOpen);
+    moreDrawer.classList.toggle('hidden', !moreOpen);
+    btnMore.classList.toggle('open', moreOpen);
+    const hasActiveMedia = Boolean(currentState.cameraOn || currentState.screenSharing);
+    moreActiveDot.classList.toggle('hidden', !hasActiveMedia);
+
+    // Media dropdown buttons (Camera, Share Screen, Video Panel)
     const camOff = !currentState.cameraOn;
     btnCamera.classList.toggle('is-off', camOff);
     btnCamera.classList.toggle('active-good', Boolean(currentState.cameraOn));
@@ -381,27 +506,18 @@
     btnVideoPanel.classList.toggle('is-off', videoHidden);
     btnVideoPanel.classList.toggle('active-danger', videoHidden);
 
-    // Settings dropdown drawer
-    settingsDrawer.classList.toggle('hidden', !currentSettings.settingsOpen);
-    btnSettings.classList.toggle('active', Boolean(currentSettings.settingsOpen));
-
-    const pct = Math.round((currentSettings.opacity ?? 0.94) * 100);
-    opacitySlider.value = String(pct);
-    opacityValue.textContent = `${pct}%`;
-
-    btnOwnVideoInline.classList.toggle('active', !currentSettings.hideOwnVideo);
-    btnOwnVideoInline.textContent = currentSettings.hideOwnVideo ? 'Self Off' : 'Self On';
-
-    btnPin.classList.toggle('active', Boolean(currentSettings.pinAllDesktops));
-    btnPin.textContent = currentSettings.pinAllDesktops ? 'All Desk' : '1 Desk';
-
-    renderShortcutsDrawer();
-    updateTimer();
+    renderSettingsDrawer();
+    syncTimerLifecycle();
   }
 
   // Event listeners
   btnMute.addEventListener('click', () => window.miniplayerAPI.sendAction('toggle-mute'));
   btnDeafen.addEventListener('click', () => window.miniplayerAPI.sendAction('toggle-deafen'));
+  btnMore.addEventListener('click', () =>
+    window.miniplayerAPI.setMoreOpen(!currentSettings.moreOpen)
+  );
+  btnLeave.addEventListener('click', () => window.miniplayerAPI.sendAction('disconnect'));
+
   btnCamera.addEventListener('click', () => window.miniplayerAPI.sendAction('toggle-camera'));
   btnScreenShare.addEventListener('click', () =>
     window.miniplayerAPI.sendAction('toggle-screenshare')
@@ -409,19 +525,13 @@
   btnVideoPanel.addEventListener('click', () =>
     window.miniplayerAPI.setShowVideo(!currentSettings.showVideo)
   );
-  btnLeave.addEventListener('click', () => window.miniplayerAPI.sendAction('disconnect'));
 
   btnSettings.addEventListener('click', () =>
     window.miniplayerAPI.setSettingsOpen(!currentSettings.settingsOpen)
   );
   btnFocus.addEventListener('click', () => window.miniplayerAPI.sendAction('focus-discord'));
-  btnCompact.addEventListener('click', () =>
-    window.miniplayerAPI.setCompact(!currentSettings.compact)
-  );
   btnHide.addEventListener('click', () => window.miniplayerAPI.sendAction('hide'));
-  btnShortcuts.addEventListener('click', () =>
-    window.miniplayerAPI.setShortcutsOpen(!currentSettings.shortcutsOpen)
-  );
+
   btnResetShortcuts.addEventListener('click', () => {
     recordingKey = null;
     window.miniplayerAPI.resetShortcuts();
@@ -429,15 +539,6 @@
 
   btnPrevVideo.addEventListener('click', () => window.miniplayerAPI.switchVideo(-1));
   btnNextVideo.addEventListener('click', () => window.miniplayerAPI.switchVideo(1));
-  btnFit.addEventListener('click', () =>
-    window.miniplayerAPI.setVideoFit(currentSettings.videoFit === 'contain' ? 'cover' : 'contain')
-  );
-  btnOwnVideo.addEventListener('click', () =>
-    window.miniplayerAPI.setHideOwnVideo(!currentSettings.hideOwnVideo)
-  );
-  btnOwnVideoInline.addEventListener('click', () =>
-    window.miniplayerAPI.setHideOwnVideo(!currentSettings.hideOwnVideo)
-  );
   btnPin.addEventListener('click', () =>
     window.miniplayerAPI.setPinAllDesktops(!currentSettings.pinAllDesktops)
   );
@@ -456,7 +557,6 @@
     render();
   });
 
-  setInterval(updateTimer, 1000);
   window.miniplayerAPI.requestState();
   render();
 })();

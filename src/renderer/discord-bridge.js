@@ -1,86 +1,198 @@
 (function () {
-  if (window.__DISCORD_MINIPLAYER_BRIDGE_VERSION__ === 3) return;
-  window.__DISCORD_MINIPLAYER_BRIDGE_VERSION__ = 3;
+  const BRIDGE_TOKEN = typeof __DMP_TOKEN__ === 'string' ? __DMP_TOKEN__ : '';
+  const REPLACE_EXISTING = typeof __DMP_REPLACE__ === 'boolean' ? __DMP_REPLACE__ : false;
+  const BRIDGE_VERSION = 5;
+
+  // Clean up legacy v3 global functions if present
+  const LEGACY_GLOBALS = [
+    '__DISCORD_MINIPLAYER_START_VIDEO__',
+    '__DISCORD_MINIPLAYER_SET_ANSWER__',
+    '__DISCORD_MINIPLAYER_ADD_ICE__',
+    '__DISCORD_MINIPLAYER_DRAIN_SIGNALING__',
+    '__DISCORD_MINIPLAYER_STOP_VIDEO__',
+    '__DISCORD_MINIPLAYER_GET_STATE__',
+    '__DISCORD_MINIPLAYER_ACTION__',
+  ];
+  if (typeof window.__DISCORD_MINIPLAYER_STOP_VIDEO__ === 'function') {
+    try {
+      window.__DISCORD_MINIPLAYER_STOP_VIDEO__();
+    } catch {
+      // ignore
+    }
+  }
+  for (const name of LEGACY_GLOBALS) {
+    if (name in window) {
+      try {
+        delete window[name];
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (window.__DISCORD_MINIPLAYER_BRIDGE_VERSION__ === BRIDGE_VERSION && !REPLACE_EXISTING) {
+    return;
+  }
+  window.__DISCORD_MINIPLAYER_BRIDGE_VERSION__ = BRIDGE_VERSION;
+
+  // Centralized declarative selector & locale registry (EN / ID)
+  const SELECTORS = Object.freeze({
+    buttons: 'button[aria-label], [role="button"][aria-label]',
+    voicePanel: '[class*="wrapper_"], [class*="connection_"], section',
+    channelLink: 'a[href*="/channels/"]',
+    channelSubtext: '[class*="subtext_"], [class*="channel_"]',
+    headerTitle:
+      'main h1, [class*="title_"] h1, [class*="title_"] [class*="defaultColor_"], h1[class*="title_"]',
+    videoTile: '[class*="tile_"], [class*="videoFrame_"], [class*="root_"]',
+    videoLabel: '[class*="overlayTitleText_"], [class*="overlayTitle_"], [class*="name_"]',
+    ignoredVideoContainers:
+      '[role="dialog"], [class*="modal_"], [class*="picker_"], [class*="streamPreview_"], [class*="goLiveModal_"]',
+    pingNodes: '[aria-label*="ms" i], [title*="ms" i], [class*="ping" i]',
+    clickablePing: '[class*="clickablePing"]',
+    actionPatterns: {
+      disconnect: [
+        /^disconnect$/i,
+        /^leave call$/i,
+        /^putuskan sambungan$/i,
+        /^keluar dari panggilan$/i,
+      ],
+      mute: [/^mute$/i, /^unmute$/i, /^bisukan$/i, /^bunyikan$/i, /^aktifkan suara$/i],
+      deafen: [/^deafen$/i, /^undeafen$/i, /^tulikan$/i, /^batal tulikan$/i],
+      camera: [
+        /^turn on camera$/i,
+        /^turn off camera$/i,
+        /^start video$/i,
+        /^stop video$/i,
+        /^aktifkan kamera$/i,
+        /^matikan kamera$/i,
+        /^nyalakan kamera$/i,
+      ],
+      stopStream: [
+        /^stop streaming$/i,
+        /^stop sharing$/i,
+        /^hentikan streaming$/i,
+        /^berhenti berbagi$/i,
+      ],
+      startStream: [
+        /^share your screen$/i,
+        /^share screen$/i,
+        /^bagikan layar$/i,
+        /^bagikan layar anda$/i,
+      ],
+    },
+    toggledLabelRe: /^(unmute|undeafen|bunyikan|aktifkan suara|batal tulikan)/i,
+    cameraActiveLabelRe: /(turn off camera|stop video|matikan kamera)/i,
+    ownTileAriaRe: /\(you\)|your camera|kamera anda/i,
+    ownScreenAriaRe: /your screen|your stream|layar anda|streaming anda|stream preview/i,
+    localCaptureLabelRe:
+      /^(?:screen|window|web-contents-media-stream):|^entire screen$|^screen\s+\d+$/i,
+    selfStreamHintRe: /\blive\b|\bscreen\b|\bstream\b|\blayar\b/i,
+    genericNameRe:
+      /^(?:voice connected|terhubung ke suara|direct messages?|pesan langsung|discord call|stream\s+\d+|video|not in call)$/i,
+  });
 
   let connectedAt = null;
   let lastInCall = false;
   let rtcStoreRef = null;
-  let rtcStoreAttempted = false;
+  let userStoreRef = null;
+  let streamingStoreRef = null;
+  let selectedChannelStoreRef = null;
+  let channelStoreRef = null;
+  let lastWebpackLookupAt = 0;
+  const WEBPACK_LOOKUP_RETRY_MS = 10000;
 
-  // Low-memory, high-quality local WebRTC sender state
+  // Cached button references (avoids redundant full-DOM querySelectorAll per poll tick)
+  const buttonCache = {
+    disconnect: null,
+    mute: null,
+    deafen: null,
+    camera: null,
+    stopStream: null,
+    startStream: null,
+  };
+  let cachedClickablePingEl = null;
+  let lastOptionalScanAt = 0;
+  const OPTIONAL_SCAN_TTL_MS = 1800;
+
+  // WeakMap cache keyed by HTMLVideoElement (zero memory leak when elements detach)
+  const ownVideoCache = new WeakMap();
+
+  // Session-numbered local WebRTC multi-stream sender state (eliminates replaceTrack glitch)
+  const MAX_STREAMS = 6;
   let senderPc = null;
-  let videoSender = null;
-  let activeVideoKey = null;
+  let videoSenders = [];
+  let activeStreams = [];
+  let activeSignature = '';
+  let preferredVideoKey = null;
+  let currentSessionId = 0;
   let signalingQueue = [];
-  let peerDropHistory = new WeakMap();
+  let trackedCleanups = [];
 
-  function findButtonByAriaLabel(patterns) {
-    const buttons = document.querySelectorAll('button[aria-label], [role="button"][aria-label]');
-    for (const btn of buttons) {
-      const label = (btn.getAttribute('aria-label') || '').trim();
-      for (const pattern of patterns) {
-        if (pattern.test(label)) return btn;
+  function matchesAny(text, patterns) {
+    for (let i = 0; i < patterns.length; i += 1) {
+      if (patterns[i].test(text)) return true;
+    }
+    return false;
+  }
+
+  function isGenericName(text) {
+    if (!text || typeof text !== 'string') return true;
+    const trimmed = text.trim();
+    if (!trimmed) return true;
+    return SELECTORS.genericNameRe.test(trimmed);
+  }
+
+  function isCacheEntryValid(el, patterns) {
+    if (!el || !el.isConnected) return false;
+    const label = (el.getAttribute('aria-label') || '').trim();
+    return label.length > 0 && matchesAny(label, patterns);
+  }
+
+  function refreshButtonCache({ fullScan = true, forceScan = false } = {}) {
+    const missingKeys = [];
+    const keys = fullScan ? Object.keys(SELECTORS.actionPatterns) : ['disconnect'];
+
+    let anyCoreMissing = false;
+    for (const key of keys) {
+      const hadEl = Boolean(buttonCache[key]);
+      if (!isCacheEntryValid(buttonCache[key], SELECTORS.actionPatterns[key])) {
+        buttonCache[key] = null;
+        missingKeys.push(key);
+        if (key === 'disconnect' || key === 'mute' || key === 'deafen' || hadEl) {
+          anyCoreMissing = true;
+        }
       }
     }
-    return null;
+
+    if (missingKeys.length === 0) return buttonCache;
+
+    const now = Date.now();
+    if (!forceScan && !anyCoreMissing && now - lastOptionalScanAt < OPTIONAL_SCAN_TTL_MS) {
+      return buttonCache;
+    }
+    if (fullScan) lastOptionalScanAt = now;
+
+    const buttons = document.querySelectorAll(SELECTORS.buttons);
+    for (let i = 0; i < buttons.length; i += 1) {
+      const btn = buttons[i];
+      const label = (btn.getAttribute('aria-label') || '').trim();
+      if (!label) continue;
+
+      for (let j = missingKeys.length - 1; j >= 0; j -= 1) {
+        const key = missingKeys[j];
+        if (matchesAny(label, SELECTORS.actionPatterns[key])) {
+          buttonCache[key] = btn;
+          missingKeys.splice(j, 1);
+        }
+      }
+      if (missingKeys.length === 0) break;
+    }
+
+    return buttonCache;
   }
 
-  function findDisconnectButton() {
-    return findButtonByAriaLabel([
-      /^disconnect$/i,
-      /^leave call$/i,
-      /^putuskan sambungan$/i,
-      /^keluar dari panggilan$/i,
-    ]);
-  }
-
-  function findMuteButton() {
-    return findButtonByAriaLabel([
-      /^mute$/i,
-      /^unmute$/i,
-      /^bisukan$/i,
-      /^bunyikan$/i,
-      /^aktifkan suara$/i,
-    ]);
-  }
-
-  function findDeafenButton() {
-    return findButtonByAriaLabel([
-      /^deafen$/i,
-      /^undeafen$/i,
-      /^tulikan$/i,
-      /^batal tulikan$/i,
-    ]);
-  }
-
-  function findCameraButton() {
-    return findButtonByAriaLabel([
-      /^turn on camera$/i,
-      /^turn off camera$/i,
-      /^start video$/i,
-      /^stop video$/i,
-      /^aktifkan kamera$/i,
-      /^matikan kamera$/i,
-      /^nyalakan kamera$/i,
-    ]);
-  }
-
-  function findStopStreamingButton() {
-    return findButtonByAriaLabel([
-      /^stop streaming$/i,
-      /^stop sharing$/i,
-      /^hentikan streaming$/i,
-      /^berhenti berbagi$/i,
-    ]);
-  }
-
-  function findStartScreenShareButton() {
-    return findButtonByAriaLabel([
-      /^share your screen$/i,
-      /^share screen$/i,
-      /^bagikan layar$/i,
-      /^bagikan layar anda$/i,
-    ]);
+  function getCachedButtons(fullScan = true, forceScan = false) {
+    return refreshButtonCache({ fullScan, forceScan });
   }
 
   function isButtonToggled(btn) {
@@ -90,7 +202,7 @@
     const ariaPressed = btn.getAttribute('aria-pressed');
     if (ariaPressed === 'true') return true;
     const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-    return /^(unmute|undeafen|bunyikan|aktifkan suara|batal tulikan)/.test(label);
+    return SELECTORS.toggledLabelRe.test(label);
   }
 
   function isCameraActive(btn) {
@@ -100,64 +212,181 @@
     const ariaChecked = btn.getAttribute('aria-checked');
     if (ariaChecked === 'true') return true;
     const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-    return /(turn off camera|stop video|matikan kamera)/.test(label);
+    return SELECTORS.cameraActiveLabelRe.test(label);
   }
 
-  function getRtcStore() {
-    if (rtcStoreRef) return rtcStoreRef;
-    if (rtcStoreAttempted) return null;
-    rtcStoreAttempted = true;
+  function safeExtractCandidates(exp) {
+    const out = [exp];
+    if (typeof exp !== 'object' && typeof exp !== 'function') return out;
+    let keys = [];
+    try {
+      keys = Object.getOwnPropertyNames(exp);
+    } catch {
+      return out;
+    }
+    for (let i = 0; i < keys.length && i < 32; i += 1) {
+      const k = keys[i];
+      if (k === 'length' || k === 'name' || k === 'prototype' || k === 'arguments' || k === 'caller') {
+        continue;
+      }
+      try {
+        const val = exp[k];
+        if (val && (typeof val === 'object' || typeof val === 'function')) {
+          out.push(val);
+        }
+      } catch {
+        // skip throwing getters
+      }
+    }
+    return out;
+  }
+
+  function isRealStoreCandidate(c) {
+    if (!c || (typeof c !== 'object' && typeof c !== 'function')) return false;
+    try {
+      // Reject Discord's i18n Proxy ($$loader / $$baseObject) and any catch-all Proxy
+      if ('$$loader' in c || '$$baseObject' in c) return false;
+      if (typeof c.__dmp_nonexistent_probe__ !== 'undefined') return false;
+      if (typeof c.getName === 'function') {
+        const name = c.getName();
+        if (typeof name !== 'string' || name.length === 0) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function matchAndAssignStore(c) {
+    if (!isRealStoreCandidate(c)) return;
+    let storeName = '';
+    try {
+      if (typeof c.getName === 'function') {
+        const n = c.getName();
+        if (typeof n === 'string') storeName = n;
+      }
+    } catch {
+      // ignore
+    }
+
+    if (
+      !rtcStoreRef &&
+      (storeName === 'RTCConnectionStore' ||
+        (typeof c.getLastPing === 'function' &&
+          (typeof c.getAveragePing === 'function' || typeof c.getPings === 'function')))
+    ) {
+      rtcStoreRef = c;
+    }
+    if (
+      !userStoreRef &&
+      (storeName === 'UserStore' ||
+        (typeof c.getCurrentUser === 'function' &&
+          (typeof c.getUser === 'function' || typeof c.getUsers === 'function')))
+    ) {
+      userStoreRef = c;
+    }
+    if (
+      !streamingStoreRef &&
+      (storeName === 'ApplicationStreamingStore' ||
+        (typeof c.getCurrentUserActiveStream === 'function' &&
+          (typeof c.getActiveStreamForUser === 'function' ||
+            typeof c.getAllActiveStreams === 'function')))
+    ) {
+      streamingStoreRef = c;
+    }
+    if (
+      !selectedChannelStoreRef &&
+      (storeName === 'SelectedChannelStore' ||
+        (typeof c.getVoiceChannelId === 'function' && typeof c.getChannelId === 'function'))
+    ) {
+      selectedChannelStoreRef = c;
+    }
+    if (
+      !channelStoreRef &&
+      (storeName === 'ChannelStore' ||
+        (typeof c.getChannel === 'function' &&
+          (typeof c.getDMFromUserId === 'function' ||
+            typeof c.getMutablePrivateChannels === 'function')))
+    ) {
+      channelStoreRef = c;
+    }
+  }
+
+  function ensureWebpackStores() {
+    if (
+      rtcStoreRef &&
+      userStoreRef &&
+      streamingStoreRef &&
+      selectedChannelStoreRef &&
+      channelStoreRef
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastWebpackLookupAt < WEBPACK_LOOKUP_RETRY_MS) return;
+    lastWebpackLookupAt = now;
 
     try {
-      if (!Array.isArray(window.webpackChunkdiscord_app)) return null;
+      const chunkQueue = window.webpackChunkdiscord_app;
+      if (!chunkQueue || typeof chunkQueue.push !== 'function') return;
       let wpRequire = null;
-      window.webpackChunkdiscord_app.push([
-        [Symbol('dmp-rtc')],
+      chunkQueue.push([
+        [Symbol('dmp-stores')],
         {},
         (req) => {
           wpRequire = req;
         },
       ]);
-      window.webpackChunkdiscord_app.pop();
-      if (!wpRequire || !wpRequire.c) return null;
+      if (typeof chunkQueue.pop === 'function') chunkQueue.pop();
+      if (!wpRequire || !wpRequire.c) return;
 
-      for (const mod of Object.values(wpRequire.c)) {
-        const exp = mod && mod.exports;
+      const modules = Object.values(wpRequire.c);
+      for (let i = 0; i < modules.length; i += 1) {
+        const exp = modules[i] && modules[i].exports;
         if (!exp) continue;
-        const candidates = [exp, exp.default, exp.Z, exp.ZP];
-        for (const c of candidates) {
-          if (
-            c &&
-            typeof c.getLastPing === 'function' &&
-            typeof c.getAveragePing === 'function'
-          ) {
-            rtcStoreRef = c;
-            return rtcStoreRef;
-          }
+        const candidates = safeExtractCandidates(exp);
+        for (let j = 0; j < candidates.length; j += 1) {
+          matchAndAssignStore(candidates[j]);
+        }
+        if (
+          rtcStoreRef &&
+          userStoreRef &&
+          streamingStoreRef &&
+          selectedChannelStoreRef &&
+          channelStoreRef
+        ) {
+          break;
         }
       }
     } catch {
       // Fallback to DOM detection below
     }
-    return null;
   }
 
-  function readMyPing(disconnectBtn) {
-    let ms = null;
-    let source = 'none';
+  function getDisplayNameFromUser(user) {
+    if (!user || typeof user !== 'object') return '';
+    for (const candidate of [user.globalName, user.global_name, user.displayName, user.username]) {
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        return candidate.trim();
+      }
+    }
+    return '';
+  }
 
-    const store = getRtcStore();
-    if (store) {
+  function getCurrentUserIdentity() {
+    ensureWebpackStores();
+    const names = new Set();
+    let id = null;
+
+    if (userStoreRef) {
       try {
-        const val = store.getLastPing();
-        if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
-          ms = Math.round(val);
-          source = 'rtc';
-        } else {
-          const avg = store.getAveragePing();
-          if (typeof avg === 'number' && Number.isFinite(avg) && avg >= 0) {
-            ms = Math.round(avg);
-            source = 'rtc';
+        const me = userStoreRef.getCurrentUser();
+        if (me && typeof me === 'object') {
+          if (me.id) id = String(me.id);
+          for (const raw of [me.globalName, me.global_name, me.displayName, me.username]) {
+            if (typeof raw === 'string' && raw.trim().length > 0) {
+              names.add(raw.trim().toLowerCase());
+            }
           }
         }
       } catch {
@@ -165,21 +394,150 @@
       }
     }
 
-    if (ms === null && disconnectBtn) {
-      const panel =
-        disconnectBtn.closest('[class*="wrapper_"], [class*="connection_"], section') ||
-        document.body;
-      const nodes = panel.querySelectorAll('[aria-label*="ms"], [title*="ms"], [class*="ping"]');
-      for (const n of nodes) {
-        const txt = `${n.getAttribute('aria-label') || ''} ${n.getAttribute('title') || ''} ${
-          n.textContent || ''
-        }`;
-        const m = /(\d{1,4})\s*ms/i.exec(txt);
-        if (m) {
-          ms = Number(m[1]);
-          source = 'dom';
-          break;
+    let isSharingScreen = Boolean(buttonCache.stopStream && buttonCache.stopStream.isConnected);
+    if (!isSharingScreen && streamingStoreRef) {
+      try {
+        isSharingScreen = Boolean(streamingStoreRef.getCurrentUserActiveStream());
+      } catch {
+        // ignore
+      }
+    }
+
+    return { id, names, isSharingScreen };
+  }
+
+  function extractPingNumber(store) {
+    if (!store) return null;
+    try {
+      const last = store.getLastPing();
+      if (typeof last === 'number' && Number.isFinite(last) && last > 0) {
+        return Math.round(last);
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if (typeof store.getAveragePing === 'function') {
+        const avg = store.getAveragePing();
+        if (typeof avg === 'number' && Number.isFinite(avg) && avg > 0) {
+          return Math.round(avg);
         }
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if (typeof store.getPings === 'function') {
+        const pings = store.getPings();
+        if (Array.isArray(pings) && pings.length > 0) {
+          const tail = pings[pings.length - 1];
+          const val =
+            typeof tail === 'number' ? tail : tail && (tail.value ?? tail.ping);
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            return Math.round(val);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if (typeof store.getRTCConnection === 'function') {
+        const conn = store.getRTCConnection();
+        if (conn) {
+          const val =
+            typeof conn.getPing === 'function'
+              ? conn.getPing()
+              : conn.lastPing ?? conn.ping;
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            return Math.round(val);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  function readPingFromDiscordFiber(disconnectBtn) {
+    let el = cachedClickablePingEl;
+    if (!el || !el.isConnected) {
+      el = null;
+      if (disconnectBtn && typeof disconnectBtn.closest === 'function') {
+        const panel = disconnectBtn.closest(SELECTORS.voicePanel);
+        if (panel && typeof panel.querySelector === 'function') {
+          el = panel.querySelector(SELECTORS.clickablePing);
+        }
+      }
+      if (!el && typeof document.querySelector === 'function') {
+        el = document.querySelector(SELECTORS.clickablePing);
+      }
+      cachedClickablePingEl = el;
+    }
+    if (!el) return null;
+
+    const fiberKey = Object.keys(el).find((k) => k.startsWith('__reactFiber'));
+    if (!fiberKey) return null;
+
+    let fiber = el[fiberKey];
+    let qualityHint = null;
+    for (let depth = 0; fiber && depth < 10; depth += 1) {
+      const props = fiber.memoizedProps;
+      if (props && typeof props === 'object') {
+        if (!qualityHint && typeof props.quality === 'string') {
+          qualityHint = props.quality.toLowerCase();
+        }
+        for (const propKey of ['text', 'aria-label', 'title']) {
+          const val = props[propKey];
+          if (typeof val === 'string') {
+            const match = /(\d{1,4})\s*ms/i.exec(val);
+            if (match) {
+              return { ms: Number(match[1]), qualityHint };
+            }
+          }
+        }
+      }
+      fiber = fiber.return;
+    }
+
+    if (qualityHint) {
+      return { ms: null, qualityHint };
+    }
+    return null;
+  }
+
+  function readMyPing(disconnectBtn) {
+    ensureWebpackStores();
+    let ms = extractPingNumber(rtcStoreRef);
+    let qualityHint = null;
+
+    // Primary live source on modern Discord Rspack builds: exact tooltip text prop on clickablePing fiber
+    if (ms === null) {
+      const fiberPing = readPingFromDiscordFiber(disconnectBtn);
+      if (fiberPing) {
+        if (fiberPing.ms !== null) ms = fiberPing.ms;
+        if (fiberPing.qualityHint) qualityHint = fiberPing.qualityHint;
+      }
+    }
+
+    // Fallback: inspect DOM attributes around voice connection panel
+    if (ms === null && disconnectBtn) {
+      let scope = disconnectBtn.closest(SELECTORS.voicePanel);
+      for (let depth = 0; depth < 5 && scope && ms === null; depth += 1) {
+        const nodes = scope.querySelectorAll(SELECTORS.pingNodes);
+        for (let i = 0; i < nodes.length; i += 1) {
+          const n = nodes[i];
+          const txt = `${n.getAttribute('aria-label') || ''} ${n.getAttribute('title') || ''} ${
+            n.textContent || ''
+          }`;
+          const m = /(\d{1,4})\s*ms/i.exec(txt);
+          if (m) {
+            ms = Number(m[1]);
+            break;
+          }
+        }
+        scope = scope.parentElement;
       }
     }
 
@@ -188,172 +546,355 @@
       if (ms < 80) level = 'good';
       else if (ms <= 180) level = 'warn';
       else level = 'bad';
-    } else if (disconnectBtn) {
+    } else if (qualityHint === 'bad') {
+      level = 'bad';
+    } else if (qualityHint === 'average') {
+      level = 'warn';
+    } else if (qualityHint === 'fine' || disconnectBtn) {
       level = 'good';
     }
 
-    return { ms, level, source };
+    return { ms, level };
   }
 
-  function isOwnVideoElement(video) {
-    if (!video) return false;
-    const cls = typeof video.className === 'string' ? video.className : '';
-    if (/mirror/i.test(cls)) return true;
-
-    try {
-      const transform = window.getComputedStyle(video).transform || '';
-      if (transform.startsWith('matrix(-1,') || transform.includes('scaleX(-1)')) {
-        return true;
+  function getPrimaryLiveVideoTrack(video) {
+    if (video && video.srcObject instanceof MediaStream) {
+      const tracks = video.srcObject.getVideoTracks();
+      for (let i = 0; i < tracks.length; i += 1) {
+        if (tracks[i] && tracks[i].readyState === 'live') return tracks[i];
       }
-    } catch {
-      // ignore
     }
+    return null;
+  }
 
-    const tile = video.closest('[class*="tile_"], [class*="videoFrame_"], [role="button"]');
-    if (tile) {
-      const tileCls = typeof tile.className === 'string' ? tile.className : '';
-      if (/mirror|self/i.test(tileCls)) return true;
-      const aria = (tile.getAttribute('aria-label') || '').toLowerCase();
-      if (/\(you\)|your camera|kamera anda|preview/.test(aria)) return true;
+  function isLocalScreenCaptureTrack(track) {
+    if (!track) return false;
+    const label = typeof track.label === 'string' ? track.label.trim() : '';
+    if (label && SELECTORS.localCaptureLabelRe.test(label)) {
+      return true;
+    }
+    if (typeof track.getSettings === 'function') {
+      try {
+        const settings = track.getSettings();
+        if (
+          settings &&
+          typeof settings.displaySurface === 'string' &&
+          settings.displaySurface.length > 0
+        ) {
+          return true;
+        }
+      } catch {
+        // ignore
+      }
     }
     return false;
   }
 
-  function getVideoLabel(video, fallbackIndex, isOwn) {
-    if (isOwn) return 'You (Camera)';
-    const tile = video.closest('[class*="tile_"], [class*="videoFrame_"], [class*="root_"]');
-    if (tile) {
-      const overlay = tile.querySelector(
-        '[class*="overlayTitleText_"], [class*="overlayTitle_"], [class*="name_"]'
-      );
-      if (overlay && overlay.textContent) {
-        const text = overlay.textContent.trim();
-        if (text) return text.length > 22 ? `${text.slice(0, 21)}…` : text;
+  function getRawTileLabel(tile) {
+    if (!tile) return '';
+    const overlay =
+      typeof tile.querySelector === 'function' ? tile.querySelector(SELECTORS.videoLabel) : null;
+    if (overlay && overlay.textContent) {
+      const text = overlay.textContent.trim();
+      if (text && !isGenericName(text)) return text;
+    }
+    const aria =
+      (typeof tile.getAttribute === 'function' ? tile.getAttribute('aria-label') : '') || '';
+    const cleaned = aria.replace(/\s*\(.*?\)\s*/g, '').trim();
+    return cleaned && !isGenericName(cleaned) ? cleaned : '';
+  }
+
+  function tileMatchesLocalName(rawLabel, identity) {
+    if (!rawLabel || !identity || identity.names.size === 0) return false;
+    const normalized = rawLabel.trim().toLowerCase();
+    if (identity.names.has(normalized)) return true;
+    for (const name of identity.names) {
+      if (
+        name.length >= 2 &&
+        normalized.startsWith(name) &&
+        /[\s(\-·'’]/.test(normalized[name.length] || '')
+      ) {
+        return true;
       }
     }
-    return `Stream ${fallbackIndex + 1}`;
+    return false;
   }
 
-  function canReadVideoTrack(video) {
-    if (video.srcObject instanceof MediaStream) {
-      const tracks = video.srcObject.getVideoTracks();
-      if (tracks.some((t) => t.readyState === 'live')) return true;
+  function tileHasStopStreamButton(tile) {
+    if (!tile || typeof tile.querySelectorAll !== 'function') return false;
+    const buttons = tile.querySelectorAll(SELECTORS.buttons);
+    for (let i = 0; i < buttons.length; i += 1) {
+      const lbl = (buttons[i].getAttribute('aria-label') || '').trim();
+      if (lbl && matchesAny(lbl, SELECTORS.actionPatterns.stopStream)) return true;
     }
-    return (
-      typeof video.captureStream === 'function' || typeof video.mozCaptureStream === 'function'
-    );
+    return false;
   }
 
-  function getActiveVideos(hideOwnVideo) {
-    const videos = Array.from(document.querySelectorAll('video'));
-    const all = [];
-
-    for (const v of videos) {
-      if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) continue;
-      if (!canReadVideoTrack(v)) continue;
-      const isOwn = isOwnVideoElement(v);
-      all.push({
-        el: v,
-        isOwn,
-        area: v.videoWidth * v.videoHeight,
-        width: v.videoWidth,
-        height: v.videoHeight,
-      });
+  function classifyVideoElement(video, identity) {
+    if (!video) {
+      return { ignore: true, isOwn: false, isOwnScreen: false, isOwnCamera: false };
     }
 
-    // Prefer remote & largest videos first (screen share / remote camera)
-    all.sort((a, b) => {
-      if (a.isOwn !== b.isOwn) return a.isOwn ? 1 : -1;
-      return b.area - a.area;
-    });
+    const liveTrack = getPrimaryLiveVideoTrack(video);
+    const trackKey = liveTrack ? `${liveTrack.id || ''}:${liveTrack.label || ''}` : 'no-track';
+    const cls = typeof video.className === 'string' ? video.className : '';
+    const sharingFlag = identity && identity.isSharingScreen ? '1' : '0';
+    const cacheKey = `${cls}|${trackKey}|${sharingFlag}`;
+    const now = Date.now();
+    const cached = ownVideoCache.get(video);
+    if (cached && cached.cacheKey === cacheKey && now - cached.ts < 1200) {
+      return cached.result;
+    }
 
-    const filtered = hideOwnVideo ? all.filter((item) => !item.isOwn) : all;
-    return {
-      all,
-      filtered,
-      hasOwnVideo: all.some((item) => item.isOwn),
-    };
-  }
+    let result = { ignore: false, isOwn: false, isOwnScreen: false, isOwnCamera: false };
 
-  function readPeerQuality(activeVideos) {
-    const remote = activeVideos.find((v) => !v.isOwn) || activeVideos[0];
-    if (remote && typeof remote.el.getVideoPlaybackQuality === 'function') {
+    if (typeof video.closest === 'function' && video.closest(SELECTORS.ignoredVideoContainers)) {
+      result = { ignore: true, isOwn: false, isOwnScreen: false, isOwnCamera: false };
+      ownVideoCache.set(video, { cacheKey, result, ts: now });
+      return result;
+    }
+
+    if (isLocalScreenCaptureTrack(liveTrack)) {
+      result = { ignore: false, isOwn: true, isOwnScreen: true, isOwnCamera: false };
+      ownVideoCache.set(video, { cacheKey, result, ts: now });
+      return result;
+    }
+
+    const tile =
+      typeof video.closest === 'function'
+        ? video.closest('[class*="tile_"], [class*="videoFrame_"], [role="button"]')
+        : null;
+    const tileCls = tile && typeof tile.className === 'string' ? tile.className : '';
+    const tileAria =
+      tile && typeof tile.getAttribute === 'function'
+        ? (tile.getAttribute('aria-label') || '').toLowerCase()
+        : '';
+
+    if (
+      SELECTORS.ownScreenAriaRe.test(tileAria) ||
+      /selfstream|self-stream/i.test(tileCls) ||
+      tileHasStopStreamButton(tile)
+    ) {
+      result = { ignore: false, isOwn: true, isOwnScreen: true, isOwnCamera: false };
+      ownVideoCache.set(video, { cacheKey, result, ts: now });
+      return result;
+    }
+
+    let isMirrored = /mirror/i.test(cls);
+    if (!isMirrored) {
       try {
-        const q = remote.el.getVideoPlaybackQuality();
-        const prev = peerDropHistory.get(remote.el) || { dropped: 0, total: 0 };
-        const dDrop = q.droppedVideoFrames - prev.dropped;
-        const dTotal = q.totalVideoFrames - prev.total;
-        peerDropHistory.set(remote.el, {
-          dropped: q.droppedVideoFrames,
-          total: q.totalVideoFrames,
-        });
-
-        if (dTotal >= 5) {
-          const ratio = dDrop / dTotal;
-          if (ratio > 0.25) {
-            return { level: 'bad', label: `Unstable (${Math.round(ratio * 100)}% drop)` };
-          }
-          if (ratio > 0.08) {
-            return { level: 'warn', label: `Fair (${Math.round(ratio * 100)}% drop)` };
-          }
-          return { level: 'good', label: 'Good connection' };
+        const transform = window.getComputedStyle(video).transform || '';
+        if (transform.startsWith('matrix(-1,') || transform.includes('scaleX(-1)')) {
+          isMirrored = true;
         }
       } catch {
         // ignore
       }
     }
 
-    const badBadge = document.querySelector(
-      '[aria-label*="Bad Connection" i], [aria-label*="Poor Connection" i], [aria-label*="Koneksi Buruk" i]'
-    );
-    if (badBadge) return { level: 'bad', label: 'Poor connection' };
+    if (
+      isMirrored ||
+      /mirror|selfvideo|selfcam/i.test(tileCls) ||
+      SELECTORS.ownTileAriaRe.test(tileAria)
+    ) {
+      result = { ignore: false, isOwn: true, isOwnScreen: false, isOwnCamera: true };
+      ownVideoCache.set(video, { cacheKey, result, ts: now });
+      return result;
+    }
 
-    const warnBadge = document.querySelector(
-      '[aria-label*="Connection Issues" i], [aria-label*="High Ping" i]'
-    );
-    if (warnBadge) return { level: 'warn', label: 'Unstable connection' };
+    const rawTileLabel = getRawTileLabel(tile);
+    if (tileMatchesLocalName(rawTileLabel, identity)) {
+      const looksLikeScreen =
+        identity.isSharingScreen ||
+        SELECTORS.selfStreamHintRe.test(tileAria) ||
+        SELECTORS.selfStreamHintRe.test(tileCls);
+      result = looksLikeScreen
+        ? { ignore: false, isOwn: true, isOwnScreen: true, isOwnCamera: false }
+        : { ignore: false, isOwn: true, isOwnScreen: false, isOwnCamera: true };
+      ownVideoCache.set(video, { cacheKey, result, ts: now });
+      return result;
+    }
 
-    return { level: 'good', label: 'Good connection' };
+    ownVideoCache.set(video, { cacheKey, result, ts: now });
+    return result;
   }
 
-  function readConnectionInfo(disconnectBtn) {
-    let channelName = 'Voice Connected';
-    let subtitle = 'Discord Call';
+  function getVideoLabel(video) {
+    const tile =
+      typeof video.closest === 'function' ? video.closest(SELECTORS.videoTile) : null;
+    const raw = getRawTileLabel(tile);
+    if (!raw) return '';
+    return raw.length > 26 ? `${raw.slice(0, 25)}…` : raw;
+  }
 
-    if (!disconnectBtn) return { channelName, subtitle };
+  function canReadVideoTrack(video) {
+    if (getPrimaryLiveVideoTrack(video)) return true;
+    return (
+      typeof video.captureStream === 'function' || typeof video.mozCaptureStream === 'function'
+    );
+  }
 
-    const panel =
-      disconnectBtn.closest('[class*="wrapper_"], [class*="connection_"], section') ||
-      document.body;
-
-    const statusLink = panel.querySelector('a[href*="/channels/"]');
-    if (statusLink && statusLink.textContent) {
-      const raw = statusLink.textContent.trim();
-      const parts = raw
-        .split('/')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (parts.length >= 2) {
-        channelName = parts[0];
-        subtitle = parts.slice(1).join(' / ');
-      } else if (parts.length === 1) {
-        channelName = parts[0];
+  function isElementMirrored(video) {
+    let flipped = false;
+    let node = video;
+    for (let depth = 0; node && depth < 3; depth += 1) {
+      let nodeFlipped = false;
+      try {
+        const transform = window.getComputedStyle(node).transform || '';
+        if (transform.startsWith('matrix(-1,') || transform.includes('scaleX(-1)')) {
+          nodeFlipped = true;
+        }
+      } catch {
+        // ignore
       }
-    } else {
-      const subtext = panel.querySelector('[class*="subtext_"], [class*="channel_"]');
-      if (subtext && subtext.textContent) {
-        const text = subtext.textContent.trim();
-        if (text) channelName = text;
+      if (nodeFlipped) flipped = !flipped;
+      node = node.parentElement || null;
+    }
+    return flipped;
+  }
+
+  // Always show ONLY remote peer videos (exclude own camera & own screen share)
+  function getActivePeerVideos(identity = getCurrentUserIdentity()) {
+    const videos = document.querySelectorAll('video');
+    const peers = [];
+
+    for (let i = 0; i < videos.length; i += 1) {
+      const v = videos[i];
+      if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) continue;
+      if (!canReadVideoTrack(v)) continue;
+      const cls = classifyVideoElement(v, identity);
+      if (cls.ignore || cls.isOwn) continue;
+
+      peers.push({
+        el: v,
+        area: v.videoWidth * v.videoHeight,
+        width: v.videoWidth,
+        height: v.videoHeight,
+        label: getVideoLabel(v),
+        mirrored: isElementMirrored(v),
+      });
+    }
+
+    // Prefer largest remote stream first (peer screen share > peer camera)
+    peers.sort((a, b) => b.area - a.area);
+    return peers;
+  }
+
+  function resolveCallDisplayName(disconnectBtn, identity, peerVideos) {
+    ensureWebpackStores();
+    let name = '';
+
+    // Priority 1: Exact active voice/DM channel from Discord webpack stores
+    if (selectedChannelStoreRef && channelStoreRef) {
+      try {
+        const voiceChannelId = selectedChannelStoreRef.getVoiceChannelId();
+        if (voiceChannelId) {
+          const ch = channelStoreRef.getChannel(voiceChannelId);
+          if (ch) {
+            // Type 1 = 1-on-1 DM
+            if (ch.type === 1) {
+              if (Array.isArray(ch.recipients) && userStoreRef && typeof userStoreRef.getUser === 'function') {
+                const peerId = ch.recipients.find((rid) => String(rid) !== String(identity.id));
+                if (peerId) {
+                  name = getDisplayNameFromUser(userStoreRef.getUser(peerId));
+                }
+              }
+              if (!name && Array.isArray(ch.rawRecipients)) {
+                const peerObj = ch.rawRecipients.find((u) => u && String(u.id) !== String(identity.id));
+                name = getDisplayNameFromUser(peerObj);
+              }
+            } else if (ch.type === 3) {
+              // Type 3 = Group DM
+              if (typeof ch.name === 'string' && ch.name.trim()) {
+                name = ch.name.trim();
+              } else if (Array.isArray(ch.recipients) && userStoreRef && typeof userStoreRef.getUser === 'function') {
+                const peerNames = ch.recipients
+                  .filter((rid) => String(rid) !== String(identity.id))
+                  .slice(0, 3)
+                  .map((rid) => getDisplayNameFromUser(userStoreRef.getUser(rid)))
+                  .filter(Boolean);
+                if (peerNames.length > 0) name = peerNames.join(', ');
+              }
+            } else if (typeof ch.name === 'string' && ch.name.trim()) {
+              name = ch.name.trim();
+            }
+          }
+        }
+      } catch {
+        // Fallback to DOM below
       }
     }
 
-    if (channelName.length > 34) channelName = `${channelName.slice(0, 33)}…`;
-    if (subtitle.length > 34) subtitle = `${subtitle.slice(0, 33)}…`;
+    // Priority 2: DOM fallback (strictly rejects "Direct Messages", "Voice Connected", etc.)
+    if (isGenericName(name) && disconnectBtn) {
+      name = '';
+      const panel = disconnectBtn.closest(SELECTORS.voicePanel) || document.body;
+      const statusLink = panel.querySelector(SELECTORS.channelLink);
+      if (statusLink && statusLink.textContent) {
+        const parts = statusLink.textContent
+          .trim()
+          .split('/')
+          .map((s) => s.trim())
+          .filter((s) => !isGenericName(s));
+        if (parts.length > 0) name = parts[0];
+      }
+      if (!name) {
+        const subtext = panel.querySelector(SELECTORS.channelSubtext);
+        if (subtext && subtext.textContent) {
+          const text = subtext.textContent.trim();
+          if (!isGenericName(text)) name = text;
+        }
+      }
+    }
 
-    return { channelName, subtitle };
+    if (!name) {
+      const headerTitle = document.querySelector(SELECTORS.headerTitle);
+      if (headerTitle && headerTitle.textContent) {
+        const title = headerTitle.textContent.trim();
+        if (!isGenericName(title) && title.length <= 40) {
+          name = title;
+        }
+      }
+    }
+
+    // Priority 3: Active remote peer video label
+    if (!name && Array.isArray(peerVideos) && peerVideos.length > 0) {
+      const firstNamed = peerVideos.find((p) => p.label && !isGenericName(p.label));
+      if (firstNamed) name = firstNamed.label;
+    }
+
+    if (!name) return '';
+    return name.length > 26 ? `${name.slice(0, 25)}…` : name;
+  }
+
+  function detachTrackEndedListeners() {
+    for (let i = 0; i < trackedCleanups.length; i += 1) {
+      try {
+        trackedCleanups[i]();
+      } catch {
+        // ignore
+      }
+    }
+    trackedCleanups = [];
+  }
+
+  function watchTrackEnded(track) {
+    if (!track || typeof track.addEventListener !== 'function') return;
+    const onEnded = () => {
+      activeSignature = '';
+    };
+    track.addEventListener('ended', onEnded, { once: true });
+    trackedCleanups.push(() => {
+      try {
+        track.removeEventListener('ended', onEnded);
+      } catch {
+        // ignore
+      }
+    });
   }
 
   function closeVideoSender() {
+    detachTrackEndedListeners();
     if (senderPc) {
       try {
         senderPc.close();
@@ -362,27 +903,31 @@
       }
     }
     senderPc = null;
-    videoSender = null;
-    activeVideoKey = null;
+    videoSenders = [];
+    activeStreams = [];
+    activeSignature = '';
     signalingQueue = [];
   }
 
   function getVideoTrackFromElement(videoEl) {
-    // Use Discord's live MediaStreamTrack directly (zero clone stall, 1:1 frames & timing)
-    if (videoEl.srcObject instanceof MediaStream) {
-      const liveTrack = videoEl.srcObject.getVideoTracks().find((t) => t.readyState === 'live');
-      if (liveTrack) {
-        return { track: liveTrack, sourceTrackId: liveTrack.id };
-      }
+    const liveTrack = getPrimaryLiveVideoTrack(videoEl);
+    if (liveTrack) {
+      return { track: liveTrack, sourceTrackId: liveTrack.id };
     }
 
-    // Fallback to high-framerate captureStream
     const capture =
       typeof videoEl.captureStream === 'function'
         ? videoEl.captureStream(60)
         : videoEl.mozCaptureStream(60);
     const tracks = capture.getVideoTracks();
     if (!tracks || tracks.length === 0) return null;
+    if ('contentHint' in tracks[0]) {
+      try {
+        tracks[0].contentHint = 'motion';
+      } catch {
+        // ignore
+      }
+    }
     return { track: tracks[0], sourceTrackId: tracks[0].id || 'cap' };
   }
 
@@ -390,11 +935,8 @@
     if (!videoEl.__dmpId) {
       videoEl.__dmpId = Math.random().toString(36).slice(2, 10);
     }
-    let trackId = 'cap';
-    if (videoEl.srcObject instanceof MediaStream) {
-      const t = videoEl.srcObject.getVideoTracks().find((tr) => tr.readyState === 'live');
-      if (t) trackId = t.id;
-    }
+    const t = getPrimaryLiveVideoTrack(videoEl);
+    const trackId = t ? t.id : 'cap';
     return `${videoEl.__dmpId}:${trackId}`;
   }
 
@@ -408,7 +950,6 @@
     if (!sender || typeof sender.getParameters !== 'function') return;
     try {
       const params = sender.getParameters();
-      // Prioritize real-time frame pacing so miniplayer never lags behind Discord
       params.degradationPreference = 'maintain-framerate';
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
@@ -418,75 +959,121 @@
       params.encodings[0].scaleResolutionDownBy = 1;
       await sender.setParameters(params);
     } catch {
-      // Chromium may ignore unsupported hints silently
+      // ignore
     }
   }
 
-  window.__DISCORD_MINIPLAYER_START_VIDEO__ = async function (selectedIndex, hideOwnVideo) {
-    const { filtered } = getActiveVideos(Boolean(hideOwnVideo));
-    if (filtered.length === 0) {
+  async function startVideo(payload) {
+    const selectedIndex = Number(payload && payload.selectedIndex) || 0;
+    const userSwitched = Boolean(payload && payload.userSwitched);
+    const allPeers = getActivePeerVideos();
+    const peers = allPeers.slice(0, MAX_STREAMS);
+
+    if (peers.length === 0) {
+      preferredVideoKey = null;
       closeVideoSender();
-      return { active: false, index: 0, count: 0, label: '', isOwn: false };
+      return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
     }
 
-    const idx = ((selectedIndex % filtered.length) + filtered.length) % filtered.length;
-    const target = filtered[idx];
-    const key = getVideoKey(target.el);
-    const label = getVideoLabel(target.el, idx, target.isOwn);
+    const keys = peers.map((item) => getVideoKey(item.el));
+    const signature = keys.join('|');
+
+    let idx = ((selectedIndex % peers.length) + peers.length) % peers.length;
+    if (!userSwitched && preferredVideoKey) {
+      const pinnedIdx = keys.indexOf(preferredVideoKey);
+      if (pinnedIdx >= 0) {
+        idx = pinnedIdx;
+      }
+    }
+    preferredVideoKey = keys[idx];
 
     if (
       senderPc &&
-      videoSender &&
+      videoSenders.length === peers.length &&
+      activeSignature === signature &&
       senderPc.connectionState !== 'failed' &&
       senderPc.connectionState !== 'closed' &&
       senderPc.iceConnectionState !== 'failed' &&
       senderPc.iceConnectionState !== 'disconnected'
     ) {
-      if (activeVideoKey !== key) {
-        const next = getVideoTrackFromElement(target.el);
-        if (next && next.track) {
-          await videoSender.replaceTrack(next.track);
-          activeVideoKey = key;
-          await applyHighQualitySenderParams(videoSender);
-        }
-      }
+      // Refresh live labels & mirror orientation per slot without touching tracks
+      activeStreams = activeStreams.map((entry, i) => ({
+        key: keys[i],
+        streamId: entry.streamId,
+        label: peers[i].label || '',
+        mirrored: Boolean(peers[i].mirrored),
+      }));
+      const cur = activeStreams[idx] || { label: '', mirrored: false };
       return {
         active: true,
         reused: true,
+        sessionId: currentSessionId,
         index: idx,
-        count: filtered.length,
-        label,
-        isOwn: target.isOwn,
-        width: target.width,
-        height: target.height,
+        count: activeStreams.length,
+        label: cur.label,
+        mirrored: cur.mirrored,
+        streams: activeStreams,
+        width: peers[idx].width,
+        height: peers[idx].height,
       };
     }
 
     closeVideoSender();
 
-    const extracted = getVideoTrackFromElement(target.el);
-    if (!extracted || !extracted.track) {
-      return { active: false, index: 0, count: 0, label: '', isOwn: false };
+    const prepared = [];
+    for (let i = 0; i < peers.length; i += 1) {
+      const extracted = getVideoTrackFromElement(peers[i].el);
+      if (!extracted || !extracted.track) continue;
+      prepared.push({
+        peer: peers[i],
+        key: keys[i],
+        track: extracted.track,
+      });
     }
 
+    if (prepared.length === 0) {
+      return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+    }
+
+    currentSessionId += 1;
+    const pcSessionId = currentSessionId;
     const pc = new RTCPeerConnection({ iceServers: [] });
     senderPc = pc;
-    activeVideoKey = key;
+    activeSignature = prepared.map((p) => p.key).join('|');
 
-    const stream = new MediaStream([extracted.track]);
-    videoSender = pc.addTrack(extracted.track, stream);
+    const senders = [];
+    const streamsMeta = [];
+    for (let i = 0; i < prepared.length; i += 1) {
+      const item = prepared[i];
+      watchTrackEnded(item.track);
+      const outStream = new MediaStream([item.track]);
+      const sender = pc.addTrack(item.track, outStream);
+      senders.push(sender);
+      streamsMeta.push({
+        key: item.key,
+        streamId: outStream.id || `stream-${i}`,
+        label: item.peer.label || '',
+        mirrored: Boolean(item.peer.mirrored),
+      });
+    }
+    videoSenders = senders;
+    activeStreams = streamsMeta;
 
     pc.onicecandidate = (e) => {
-      if (e.candidate) {
+      if (e.candidate && currentSessionId === pcSessionId) {
         signalingQueue.push({
           type: 'ice',
+          sessionId: pcSessionId,
           candidate: e.candidate.toJSON ? e.candidate.toJSON() : e.candidate,
         });
       }
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (senderPc === pc && (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed')) {
+      if (
+        senderPc === pc &&
+        (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed')
+      ) {
         closeVideoSender();
       }
     };
@@ -495,145 +1082,209 @@
       offerToReceiveAudio: false,
       offerToReceiveVideo: false,
     });
+    if (senderPc !== pc || currentSessionId !== pcSessionId) {
+      return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+    }
     await pc.setLocalDescription(offer);
-    await applyHighQualitySenderParams(videoSender);
+    for (let i = 0; i < videoSenders.length; i += 1) {
+      await applyHighQualitySenderParams(videoSenders[i]);
+    }
 
+    const safeIdx = Math.min(idx, streamsMeta.length - 1);
+    const activeMeta = streamsMeta[safeIdx];
     return {
       active: true,
       reused: false,
+      sessionId: pcSessionId,
       sdp: pc.localDescription.sdp,
       sdpType: pc.localDescription.type,
-      index: idx,
-      count: filtered.length,
-      label,
-      isOwn: target.isOwn,
-      width: target.width,
-      height: target.height,
+      index: safeIdx,
+      count: streamsMeta.length,
+      label: activeMeta.label,
+      mirrored: activeMeta.mirrored,
+      streams: streamsMeta,
+      width: prepared[safeIdx].peer.width,
+      height: prepared[safeIdx].peer.height,
     };
-  };
+  }
 
-  window.__DISCORD_MINIPLAYER_SET_ANSWER__ = async function (answer) {
+  async function setAnswer(answer) {
     if (!senderPc || !answer) return false;
+    if (answer.sessionId !== undefined && answer.sessionId !== currentSessionId) {
+      return false;
+    }
     const boostedAnswer = {
       type: answer.type,
       sdp: applyRemoteBandwidthSdp(answer.sdp),
     };
     await senderPc.setRemoteDescription(new RTCSessionDescription(boostedAnswer));
-    await applyHighQualitySenderParams(videoSender);
+    for (let i = 0; i < videoSenders.length; i += 1) {
+      await applyHighQualitySenderParams(videoSenders[i]);
+    }
     return true;
-  };
+  }
 
-  window.__DISCORD_MINIPLAYER_ADD_ICE__ = async function (candidate) {
-    if (!senderPc || !candidate) return false;
+  async function addIce(payload) {
+    if (!senderPc || !payload) return false;
+    if (
+      payload.sessionId !== null &&
+      payload.sessionId !== undefined &&
+      payload.sessionId !== currentSessionId
+    ) {
+      return false;
+    }
+    const candidate =
+      payload.candidate && typeof payload.candidate === 'object' ? payload.candidate : payload;
     try {
       await senderPc.addIceCandidate(new RTCIceCandidate(candidate));
       return true;
     } catch {
       return false;
     }
-  };
+  }
 
-  window.__DISCORD_MINIPLAYER_DRAIN_SIGNALING__ = function () {
+  function drainSignaling() {
     const out = signalingQueue;
     signalingQueue = [];
     return {
+      sessionId: currentSessionId,
       items: out,
       state: senderPc ? senderPc.iceConnectionState : 'closed',
     };
-  };
+  }
 
-  window.__DISCORD_MINIPLAYER_STOP_VIDEO__ = function () {
-    closeVideoSender();
-    return true;
-  };
-
-  window.__DISCORD_MINIPLAYER_GET_STATE__ = function (opts) {
-    const hideOwnVideo = Boolean(opts && opts.hideOwnVideo);
-    const disconnectBtn = findDisconnectButton();
-    const inCall = Boolean(disconnectBtn);
+  function getState() {
+    const disconnectOnly = getCachedButtons(false);
+    const inCall = Boolean(disconnectOnly.disconnect);
 
     if (inCall && !lastInCall) {
       connectedAt = Date.now();
     } else if (!inCall) {
       connectedAt = null;
+      cachedClickablePingEl = null;
+      preferredVideoKey = null;
       closeVideoSender();
     }
     lastInCall = inCall;
 
-    const muteBtn = findMuteButton();
-    const deafenBtn = findDeafenButton();
-    const cameraBtn = findCameraButton();
-    const stopStreamBtn = findStopStreamingButton();
-    const startStreamBtn = findStartScreenShareButton();
-    const { channelName, subtitle } = readConnectionInfo(disconnectBtn);
+    if (!inCall) {
+      return {
+        inCall: false,
+        channelName: '',
+        muted: false,
+        deafened: false,
+        cameraOn: false,
+        hasCameraButton: false,
+        screenSharing: false,
+        hasScreenShareButton: false,
+        visibleVideoCount: 0,
+        videoSignature: '',
+        myPingMs: null,
+        myPingLevel: 'unknown',
+        connectedAt: null,
+      };
+    }
 
-    const { all, filtered, hasOwnVideo } = inCall
-      ? getActiveVideos(hideOwnVideo)
-      : { all: [], filtered: [], hasOwnVideo: false };
-
-    const myPing = inCall
-      ? readMyPing(disconnectBtn)
-      : { ms: null, level: 'unknown', source: 'none' };
-    const peerQuality = inCall ? readPeerQuality(all) : { level: 'unknown', label: '' };
-    const videoSignature = filtered.map((item) => getVideoKey(item.el)).join('|');
+    const btns = getCachedButtons(true);
+    const identity = getCurrentUserIdentity();
+    const peers = getActivePeerVideos(identity);
+    const channelName = resolveCallDisplayName(btns.disconnect, identity, peers);
+    const myPing = readMyPing(btns.disconnect);
+    const videoSignature = peers.map((item) => getVideoKey(item.el)).join('|');
 
     return {
-      inCall,
+      inCall: true,
       channelName,
-      subtitle,
-      muted: isButtonToggled(muteBtn),
-      deafened: isButtonToggled(deafenBtn),
-      cameraOn: isCameraActive(cameraBtn),
-      hasCameraButton: Boolean(cameraBtn),
-      screenSharing: Boolean(stopStreamBtn),
-      hasScreenShareButton: Boolean(stopStreamBtn || startStreamBtn),
-      totalVideoCount: all.length,
-      visibleVideoCount: filtered.length,
+      muted: isButtonToggled(btns.mute),
+      deafened: isButtonToggled(btns.deafen),
+      cameraOn: isCameraActive(btns.camera),
+      hasCameraButton: Boolean(btns.camera),
+      screenSharing: Boolean(btns.stopStream),
+      hasScreenShareButton: Boolean(btns.stopStream || btns.startStream),
+      visibleVideoCount: peers.length,
       videoSignature,
-      hasOwnVideo,
       myPingMs: myPing.ms,
       myPingLevel: myPing.level,
-      peerQualityLevel: peerQuality.level,
-      peerQualityLabel: peerQuality.label,
       connectedAt,
     };
-  };
+  }
 
-  window.__DISCORD_MINIPLAYER_ACTION__ = function (action) {
+  function handleAction(payload) {
+    const action = payload && typeof payload.action === 'string' ? payload.action : payload;
+    const btns = getCachedButtons(true, true);
     if (action === 'toggle-mute') {
-      const btn = findMuteButton();
-      if (btn) btn.click();
-      return { ok: Boolean(btn) };
+      if (btns.mute) btns.mute.click();
+      return { ok: Boolean(btns.mute) };
     }
     if (action === 'toggle-deafen') {
-      const btn = findDeafenButton();
-      if (btn) btn.click();
-      return { ok: Boolean(btn) };
+      if (btns.deafen) btns.deafen.click();
+      return { ok: Boolean(btns.deafen) };
     }
     if (action === 'toggle-camera') {
-      const btn = findCameraButton();
-      if (btn) btn.click();
-      return { ok: Boolean(btn) };
+      if (btns.camera) btns.camera.click();
+      return { ok: Boolean(btns.camera) };
     }
     if (action === 'toggle-screenshare') {
-      const stopBtn = findStopStreamingButton();
-      if (stopBtn) {
-        stopBtn.click();
+      if (btns.stopStream) {
+        btns.stopStream.click();
         return { ok: true, startedPicker: false };
       }
-      const startBtn = findStartScreenShareButton();
-      if (startBtn) {
-        startBtn.click();
+      if (btns.startStream) {
+        btns.startStream.click();
         return { ok: true, startedPicker: true };
       }
       return { ok: false, startedPicker: false };
     }
     if (action === 'disconnect') {
+      preferredVideoKey = null;
       closeVideoSender();
-      const btn = findDisconnectButton();
-      if (btn) btn.click();
-      return { ok: Boolean(btn) };
+      if (btns.disconnect) btns.disconnect.click();
+      return { ok: Boolean(btns.disconnect) };
     }
     return { ok: false };
-  };
+  }
+
+  function teardown() {
+    preferredVideoKey = null;
+    closeVideoSender();
+    try {
+      delete window.__DISCORD_MINIPLAYER_DISPATCH__;
+      delete window.__DISCORD_MINIPLAYER_BRIDGE_VERSION__;
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+
+  function dispatch(token, method, payload) {
+    if (BRIDGE_TOKEN && token !== BRIDGE_TOKEN) return null;
+    switch (method) {
+      case 'getState':
+        return getState();
+      case 'action':
+        return handleAction(payload);
+      case 'startVideo':
+        return startVideo(payload);
+      case 'setAnswer':
+        return setAnswer(payload);
+      case 'addIce':
+        return addIce(payload);
+      case 'drainSignaling':
+        return drainSignaling();
+      case 'stopVideo':
+        closeVideoSender();
+        return true;
+      case 'teardown':
+        return teardown();
+      default:
+        return null;
+    }
+  }
+
+  Object.defineProperty(window, '__DISCORD_MINIPLAYER_DISPATCH__', {
+    value: dispatch,
+    configurable: true,
+    enumerable: false,
+    writable: false,
+  });
 })();

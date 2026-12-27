@@ -1,7 +1,7 @@
 {
   "name": "discord-call-miniplayer",
-  "version": "2.3.1",
-  "description": "Always-on-top, low-memory, native WebRTC Call Miniplayer extension for Discord Desktop (Windows)",
+  "version": "2.4.0",
+  "description": "Always-on-top, low-memory, hot-reloadable native WebRTC Call Miniplayer extension for Discord Desktop (Windows)",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -15,7 +15,8 @@
     "picture-in-picture",
     "always-on-top",
     "virtual-desktop",
-    "webrtc"
+    "webrtc",
+    "hot-reload"
   ],
   "os": [
     "win32"
@@ -24,6 +25,7 @@
     "inject": "node scripts/injector.js inject",
     "uninject": "node scripts/injector.js uninject",
     "status": "node scripts/injector.js status",
+    "reload": "node scripts/reload.js",
     "test": "node --test tests/*.test.js"
   },
   "engines": {
