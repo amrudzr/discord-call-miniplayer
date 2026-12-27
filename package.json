@@ -1,6 +1,6 @@
 {
   "name": "discord-call-miniplayer",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Always-on-top, low-memory, native WebRTC Call Miniplayer extension for Discord Desktop (Windows)",
   "private": true,
   "license": "MIT",

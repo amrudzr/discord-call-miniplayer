@@ -29,14 +29,25 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
-      - name: Validate PowerShell AST
-        shell: pwsh
+      - name: Validate PowerShell 5.1 AST & iex compatibility
+        shell: powershell
         run: |
           foreach ($psFile in @("install.ps1", "uninstall.ps1", "scripts/pin-window.ps1")) {
             $parseErrors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $psFile).Path, [ref]$null, [ref]$parseErrors)
             if ($parseErrors.Count -gt 0) {
-              $parseErrors | ForEach-Object { Write-Error $_ }
+              $parseErrors | ForEach-Object { Write-Error $_.Message }
               exit 1
             }
           }
+          foreach ($oneLiner in @("install.ps1", "uninstall.ps1")) {
+            $raw = Get-Content $oneLiner -Raw
+            $iexErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput("if (`$false) {`n$raw`n}", [ref]$null, [ref]$iexErrors)
+            if ($iexErrors.Count -gt 0) {
+              $iexErrors | ForEach-Object { Write-Error "$oneLiner (iex): $($_.Message)" }
+              exit 1
+            }
+            [void][scriptblock]::Create($raw)
+          }
+          Write-Output "PowerShell 5.1 AST & iex compatibility OK"

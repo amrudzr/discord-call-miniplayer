@@ -3,6 +3,12 @@
 All notable changes to **Discord Call Miniplayer** are documented in this file.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [2.3.1] - 2026-12-27
+
+### Fixed
+- **Windows PowerShell 5.1 `irm ... | iex` ParserError**: Menghapus blok `param(...)` dengan sub-ekspresi `$(if ...)` dari `install.ps1` & `uninstall.ps1` serta membungkus seluruh logika di dalam scriptblock `& { ... }` agar kompatibel penuh dengan `Invoke-Expression` di Windows PowerShell 5.1 tanpa membocorkan variabel/error preference ke sesi terminal pengguna.
+- **CI Regression Check**: Menambahkan validasi Windows PowerShell 5.1 `iex`-context pada `.github/workflows/ci.yml`.
+
 ## [2.3.0] - 2026-12-27
 
 ### Added
