@@ -29,7 +29,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
 
-      - name: Validate PowerShell 5.1 AST & iex compatibility
+      - name: Validate PowerShell 5.1 AST & irm | iex compatibility
         shell: powershell
         run: |
           foreach ($psFile in @("install.ps1", "uninstall.ps1", "scripts/pin-window.ps1")) {
@@ -41,13 +41,25 @@ jobs:
             }
           }
           foreach ($oneLiner in @("install.ps1", "uninstall.ps1")) {
-            $raw = Get-Content $oneLiner -Raw
+            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $oneLiner).Path)
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+              Write-Error "$oneLiner contains a UTF-8 BOM which breaks 'irm | iex' in Windows PowerShell 5.1"
+              exit 1
+            }
+            foreach ($b in $bytes) {
+              if ($b -gt 127) {
+                Write-Error "$oneLiner contains non-ASCII byte ($b)"
+                exit 1
+              }
+            }
+            # Simulate Invoke-RestMethod UTF-8 decoding + Invoke-Expression parsing verbatim
+            $raw = [System.Text.Encoding]::UTF8.GetString($bytes)
             $iexErrors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseInput("if (`$false) {`n$raw`n}", [ref]$null, [ref]$iexErrors)
+            [void][System.Management.Automation.Language.Parser]::ParseInput($raw, [ref]$null, [ref]$iexErrors)
             if ($iexErrors.Count -gt 0) {
-              $iexErrors | ForEach-Object { Write-Error "$oneLiner (iex): $($_.Message)" }
+              $iexErrors | ForEach-Object { Write-Error "$oneLiner (irm|iex): $($_.Message)" }
               exit 1
             }
             [void][scriptblock]::Create($raw)
           }
-          Write-Output "PowerShell 5.1 AST & iex compatibility OK"
+          Write-Output "PowerShell 5.1 AST & irm|iex BOM-free compatibility OK"

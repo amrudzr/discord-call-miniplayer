@@ -922,3 +922,27 @@ test('discord-bridge clones tracks with motion hint, prioritizes low-latency cod
   assert.equal(cloneStoppedCount, 2);
   assert.equal(sourceStoppedCount, 0);
 });
+
+test('install.ps1 and uninstall.ps1 are BOM-free pure ASCII safe for Windows PowerShell 5.1 irm | iex', () => {
+  for (const name of ['install.ps1', 'uninstall.ps1']) {
+    const filePath = path.resolve(__dirname, '..', name);
+    const buf = fs.readFileSync(filePath);
+    assert.ok(buf.length > 0, `${name} must not be empty`);
+
+    // Reject UTF-8, UTF-16 LE, and UTF-16 BE BOMs
+    const hasUtf8Bom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+    const hasUtf16Le = buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe;
+    const hasUtf16Be = buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff;
+    assert.equal(hasUtf8Bom, false, `${name} must not start with UTF-8 BOM`);
+    assert.equal(hasUtf16Le, false, `${name} must not start with UTF-16 LE BOM`);
+    assert.equal(hasUtf16Be, false, `${name} must not start with UTF-16 BE BOM`);
+    assert.equal(buf[0], 0x23, `${name} must start directly with '#' (0x23)`);
+
+    // Enforce 7-bit pure ASCII across the whole file
+    for (let i = 0; i < buf.length; i += 1) {
+      const b = buf[i];
+      const validAscii = b === 0x09 || b === 0x0a || b === 0x0d || (b >= 0x20 && b <= 0x7e);
+      assert.equal(validAscii, true, `${name} contains non-ASCII or control byte 0x${b.toString(16)} at offset ${i}`);
+    }
+  }
+});

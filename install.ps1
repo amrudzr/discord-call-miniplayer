@@ -1,4 +1,4 @@
-﻿# Discord Call Miniplayer - One-Liner Installer & Updater (Windows)
+# Discord Call Miniplayer - One-Liner Installer and Updater (Windows)
 # Usage (install or update):
 #   irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/install.ps1 | iex
 #

@@ -1,4 +1,4 @@
-﻿# Discord Call Miniplayer - One-Liner Uninstaller (Windows)
+# Discord Call Miniplayer - One-Liner Uninstaller (Windows)
 # Usage:
 #   irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/uninstall.ps1 | iex
 
