@@ -25,6 +25,10 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [S
 - Validasi ketat `event.sender` pada seluruh listener `ipcMain`, token-guarded dispatcher di `discord-bridge.js`, `sandbox: true` + blokir `will-navigate`/`will-attach-webview`/`setWindowOpenHandler`, strict `Content-Security-Policy` di `index.html`, penolakan global shortcut tunggal tanpa modifier, validasi HWND & serialisasi COM di `win-desktop-pin.js` + `FinalReleaseComObject` di `pin-window.ps1`, serta validasi regex `$Repo`/`$Branch` & guard direktori root pada `install.ps1`/`uninstall.ps1`.
 
 ### Fixed
+- **Eliminasi Delay Video & Glitch Mirror Multi-Stream**:
+  - Menambahkan `tuneLoopbackSdp()` pada `src/shared/ipc-contract.js` untuk menyisipkan `b=AS:20000` dan `x-google-min/start/max-bitrate` di seluruh section `m=video` secara valid RFC 4566 agar WebRTC GCC langsung mengirim tanpa pacer queue, serta memprioritaskan codec low-latency (`VP8` / `H264 Baseline`) + `L1T1`.
+  - Menggunakan `liveTrack.clone()` dengan `contentHint = 'motion'` (berikut cleanup `.stop()` khusus track clone saat `stopVideo`) dan tiering Active (`12 Mbps / 60 fps`) vs Standby (`800 kbps / 15 fps`) agar tidak terjadi kontensi encoder multi-slot, sambil menjaga switch Next/Prev `0 ms` bebas glitch mirror melalui per-stream `<video>` slot.
+  - Memangkas delay negosiasi lewat inline host-ICE gathering (`<= 25 ms`), penundaan penawaran awal hingga `rendererReady`, polling fallback `15 ms`, serta penegakan ulang `jitterBufferTarget = 0` & `playoutDelayHint = 0` di penerima.
 - **Bug Share Screen Sendiri Mengambil Alih Kamera Lawan**: `classifyVideoElement()` mendeteksi Share Screen lokal secara deterministik lewat `track.label` Chromium (`screen:`/`window:`), `displaySurface`, tombol `Stop Streaming` tile, dan `UserStore`/`ApplicationStreamingStore`.
 - **Pembacaan Ping `RTCConnectionStore`**: Memperbaiki lookup webpack agar mendukung properti ekspor modern dan retry lazy setiap 10 detik, plus fallback scan ancestor DOM.
 

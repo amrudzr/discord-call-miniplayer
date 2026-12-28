@@ -66,6 +66,7 @@
   let receiverPc = null;
   let activeSessionId = null;
   let resyncTimer = null;
+  let zeroDelayTimer = null;
   let timerInterval = null;
   const videoElementsByStreamId = new Map();
   const shortcutButtons = new Map();
@@ -168,10 +169,73 @@
         firstEl.classList.toggle('mirrored', Boolean(currentVideoMeta.mirrored));
       }
     }
+
+    if (receiverPc) {
+      enforceZeroPlayoutDelay(receiverPc);
+    }
+  }
+
+  function applyReceiverZeroDelay(receiver) {
+    if (!receiver) return;
+    if ('jitterBufferTarget' in receiver) {
+      try {
+        receiver.jitterBufferTarget = 0;
+      } catch {
+        // ignore
+      }
+    }
+    if ('playoutDelayHint' in receiver) {
+      try {
+        receiver.playoutDelayHint = 0;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function enforceZeroPlayoutDelay(pc) {
+    if (!pc || typeof pc.getReceivers !== 'function') return;
+    for (const receiver of pc.getReceivers()) {
+      applyReceiverZeroDelay(receiver);
+    }
+  }
+
+  function waitForLocalIceGathering(pc, timeoutMs = 20) {
+    if (
+      !pc ||
+      pc.iceGatheringState === 'complete' ||
+      typeof pc.iceGatheringState !== 'string'
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (typeof pc.removeEventListener === 'function') {
+          pc.removeEventListener('icegatheringstatechange', onState);
+        }
+        resolve();
+      };
+      const onState = () => {
+        if (pc.iceGatheringState === 'complete') done();
+      };
+      if (typeof pc.addEventListener === 'function') {
+        pc.addEventListener('icegatheringstatechange', onState);
+      }
+      timer = setTimeout(done, timeoutMs);
+    });
   }
 
   function closeReceiver() {
     clearResyncTimer();
+    if (zeroDelayTimer) {
+      clearTimeout(zeroDelayTimer);
+      zeroDelayTimer = null;
+    }
     activeSessionId = null;
     if (receiverPc) {
       try {
@@ -190,12 +254,6 @@
     videoPlaceholder.classList.remove('hidden');
   }
 
-  function applyRemoteBandwidthSdp(sdp) {
-    if (!sdp || typeof sdp !== 'string') return sdp;
-    if (/^b=AS:/m.test(sdp)) return sdp;
-    return sdp.replace(/(m=video [^\r\n]+\r\nc=IN [^\r\n]+\r\n)/, '$1b=AS:15000\r\n');
-  }
-
   window.miniplayerAPI.onWebRTCOffer(async (offer) => {
     if (!offer || typeof offer.sdp !== 'string') return;
     closeReceiver();
@@ -207,22 +265,7 @@
       receiverPc = pc;
 
       pc.ontrack = (event) => {
-        if (event.receiver) {
-          if ('jitterBufferTarget' in event.receiver) {
-            try {
-              event.receiver.jitterBufferTarget = 0;
-            } catch {
-              // ignore
-            }
-          }
-          if ('playoutDelayHint' in event.receiver) {
-            try {
-              event.receiver.playoutDelayHint = 0;
-            } catch {
-              // ignore
-            }
-          }
-        }
+        applyReceiverZeroDelay(event.receiver);
         const stream =
           event.streams && event.streams[0]
             ? event.streams[0]
@@ -235,6 +278,15 @@
           el.autoplay = true;
           el.muted = true;
           el.playsInline = true;
+          el.disableRemotePlayback = true;
+          const reassertZeroDelay = () => {
+            if (receiverPc === pc && activeSessionId === sessionId) {
+              applyReceiverZeroDelay(event.receiver);
+              enforceZeroPlayoutDelay(pc);
+            }
+          };
+          el.addEventListener('loadedmetadata', reassertZeroDelay);
+          el.addEventListener('playing', reassertZeroDelay);
           videoSlots.appendChild(el);
           videoElementsByStreamId.set(streamId, el);
         }
@@ -242,6 +294,15 @@
         el.play().catch(() => {});
         videoPlaceholder.classList.add('hidden');
         syncVideoSlots();
+
+        if (!zeroDelayTimer) {
+          zeroDelayTimer = setTimeout(() => {
+            zeroDelayTimer = null;
+            if (receiverPc === pc && activeSessionId === sessionId) {
+              enforceZeroPlayoutDelay(pc);
+            }
+          }, 450);
+        }
       };
 
       pc.onicecandidate = (event) => {
@@ -263,13 +324,14 @@
       await pc.setRemoteDescription(
         new RTCSessionDescription({
           type: offer.type,
-          sdp: applyRemoteBandwidthSdp(offer.sdp),
+          sdp: offer.sdp,
         })
       );
       if (receiverPc !== pc || activeSessionId !== sessionId) return;
 
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+      await waitForLocalIceGathering(pc, 20);
       if (receiverPc !== pc || activeSessionId !== sessionId) return;
 
       const answerPayload = {

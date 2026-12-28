@@ -60,6 +60,7 @@ class MiniplayerWindowController {
     this.pendingVideoSwitch = false;
     this.settingsOpen = false;
     this.moreOpen = false;
+    this.rendererReady = false;
     this.pinnedOnce = false;
     this.manuallyHidden = false;
     this.saveTimer = null;
@@ -227,7 +228,9 @@ class MiniplayerWindowController {
 
     wc.on('did-finish-load', () => {
       this.pushRenderState();
-      this.onVideoVisibilityChanged();
+      if (this.rendererReady) {
+        this.onVideoVisibilityChanged();
+      }
     });
 
     this.win.on('show', () => {
@@ -244,7 +247,9 @@ class MiniplayerWindowController {
           }
         }, 300);
       }
-      this.onVideoVisibilityChanged();
+      if (this.rendererReady) {
+        this.onVideoVisibilityChanged();
+      }
     });
 
     this.win.on('hide', () => {
@@ -258,6 +263,7 @@ class MiniplayerWindowController {
       this.stopResize();
       this.win = null;
       this.appliedSize = null;
+      this.rendererReady = false;
       this.pinnedOnce = false;
       this.settingsOpen = false;
       this.moreOpen = false;
@@ -610,6 +616,10 @@ class MiniplayerWindowController {
     this.pushRenderState();
   }
 
+  markRendererReady() {
+    this.rendererReady = true;
+  }
+
   destroy() {
     this.cancelIdleDestroy();
     this.stopDrag();
@@ -631,6 +641,7 @@ class MiniplayerWindowController {
     }
     this.win = null;
     this.appliedSize = null;
+    this.rendererReady = false;
   }
 }
 

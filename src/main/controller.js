@@ -12,13 +12,14 @@ const {
   isValidAccelerator,
   sanitizeSdpPayload,
   sanitizeIcePayload,
+  tuneLoopbackSdp,
 } = require('../shared/ipc-contract');
 
 const BRIDGE_PATH = path.join(__dirname, '..', 'renderer', 'discord-bridge.js');
 const ACTIVE_POLL_INTERVAL_MS = 650;
 const IDLE_POLL_INTERVAL_MS = 2000;
-const SIGNALING_POLL_MS = 40;
-const MAX_SIGNALING_TICKS = 125;
+const SIGNALING_POLL_MS = 15;
+const MAX_SIGNALING_TICKS = 200;
 
 function loadBridgeSource() {
   try {
@@ -53,6 +54,7 @@ function createController({
   let signalingTimer = null;
   let lastStateJson = '';
   let videoSyncInFlight = false;
+  let pendingVideoSync = false;
   let disposed = false;
 
   const hookedWebContents = new WeakSet();
@@ -145,11 +147,17 @@ function createController({
   }
 
   function syncVideoStream() {
-    if (disposed || videoSyncInFlight) return;
+    if (disposed) return;
+    if (videoSyncInFlight) {
+      pendingVideoSync = true;
+      return;
+    }
     if (!mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
 
-    const shouldStream = miniplayer.isVisible() && miniplayer.shouldShowVideoStage();
+    const shouldStream =
+      miniplayer.isVisible() && miniplayer.rendererReady && miniplayer.shouldShowVideoStage();
     if (!shouldStream) {
+      pendingVideoSync = false;
       stopVideoStream();
       return;
     }
@@ -184,7 +192,7 @@ function createController({
         if (!res.reused && res.sdp) {
           miniplayer.sendToMiniplayer(IPC_CHANNELS.WEBRTC_OFFER, {
             type: res.sdpType || 'offer',
-            sdp: res.sdp,
+            sdp: tuneLoopbackSdp(res.sdp),
             sessionId: res.sessionId || null,
           });
           startSignalingPoll();
@@ -195,6 +203,10 @@ function createController({
       })
       .finally(() => {
         videoSyncInFlight = false;
+        if (pendingVideoSync && !disposed) {
+          pendingVideoSync = false;
+          syncVideoStream();
+        }
       });
   }
 
@@ -367,6 +379,7 @@ function createController({
       miniplayer.setPinAllDesktops(enabled)
     );
     onMiniplayerIpc(IPC_CHANNELS.REQUEST_STATE, () => {
+      miniplayer.markRendererReady();
       miniplayer.pushRenderState();
       syncVideoStream();
     });
@@ -374,6 +387,7 @@ function createController({
     onMiniplayerIpc(IPC_CHANNELS.WEBRTC_ANSWER, (_event, rawAnswer) => {
       const answer = sanitizeSdpPayload(rawAnswer, 'answer');
       if (!answer || !mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
+      answer.sdp = tuneLoopbackSdp(answer.sdp);
       execBridge(mainDiscordWindow.webContents, 'setAnswer', answer).catch((err) => {
         console.warn('[DiscordMiniplayer] WebRTC answer error:', err && err.message ? err.message : err);
       });

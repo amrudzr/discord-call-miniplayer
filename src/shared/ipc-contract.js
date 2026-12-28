@@ -45,6 +45,129 @@ const SPECIAL_KEY_RE =
 const MAX_ACCELERATOR_LENGTH = 64;
 const MAX_SDP_LENGTH = 65536;
 const MAX_ICE_CANDIDATE_LENGTH = 2048;
+const LOOPBACK_BANDWIDTH_KBPS = 20000;
+const LOOPBACK_BITRATE_FMTP = Object.freeze([
+  ['x-google-min-bitrate', '4000'],
+  ['x-google-start-bitrate', '12000'],
+  ['x-google-max-bitrate', '20000'],
+]);
+const PRIMARY_VIDEO_RTPMAP_RE = /^a=rtpmap:(\d+)\s+(?:VP8|VP9|H264|AV1)\/\d+/i;
+const FMTP_LINE_RE = /^a=fmtp:(\d+)\s+(.*)$/;
+
+function appendMissingFmtpParams(existingValue) {
+  const parts = existingValue
+    .split(';')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const existingKeys = new Set(parts.map((p) => p.split('=')[0].trim().toLowerCase()));
+  for (const [key, val] of LOOPBACK_BITRATE_FMTP) {
+    if (!existingKeys.has(key)) {
+      parts.push(`${key}=${val}`);
+    }
+  }
+  return parts.join(';');
+}
+
+function tuneVideoMediaSection(sectionLines) {
+  let hasBandwidth = false;
+  let bandwidthInsertIdx = 1;
+  let seenAttribute = false;
+  const primaryPts = new Set();
+  const fmtpIndexByPt = new Map();
+
+  // RFC 4566 header order inside m=: m=, i=, c=, b=, k=, a=
+  for (let i = 1; i < sectionLines.length; i += 1) {
+    const line = sectionLines[i];
+    if (!seenAttribute && (/^i=/.test(line) || /^c=/.test(line))) {
+      bandwidthInsertIdx = i + 1;
+      continue;
+    }
+    if (/^b=(?:AS|TIAS):/i.test(line)) {
+      hasBandwidth = true;
+      continue;
+    }
+    if (/^[ak]=/.test(line)) {
+      seenAttribute = true;
+    }
+    const rtpMatch = line.match(PRIMARY_VIDEO_RTPMAP_RE);
+    if (rtpMatch) {
+      primaryPts.add(rtpMatch[1]);
+      continue;
+    }
+    const fmtpMatch = line.match(FMTP_LINE_RE);
+    if (fmtpMatch) {
+      fmtpIndexByPt.set(fmtpMatch[1], i);
+    }
+  }
+
+  const bitrateTokenStr = LOOPBACK_BITRATE_FMTP.map(([k, v]) => `${k}=${v}`).join(';');
+  const updated = sectionLines.slice();
+
+  // Update existing fmtp lines on primary video codecs
+  for (const pt of primaryPts) {
+    if (fmtpIndexByPt.has(pt)) {
+      const idx = fmtpIndexByPt.get(pt);
+      const match = updated[idx].match(FMTP_LINE_RE);
+      if (match) {
+        updated[idx] = `a=fmtp:${pt} ${appendMissingFmtpParams(match[2])}`;
+      }
+    }
+  }
+
+  // Insert bandwidth line and missing fmtp lines (reverse index order or single pass build)
+  const out = [];
+  for (let i = 0; i < updated.length; i += 1) {
+    if (!hasBandwidth && i === bandwidthInsertIdx) {
+      out.push(`b=AS:${LOOPBACK_BANDWIDTH_KBPS}`);
+    }
+    const line = updated[i];
+    out.push(line);
+    const rtpMatch = line.match(PRIMARY_VIDEO_RTPMAP_RE);
+    if (rtpMatch && !fmtpIndexByPt.has(rtpMatch[1])) {
+      out.push(`a=fmtp:${rtpMatch[1]} ${bitrateTokenStr}`);
+    }
+  }
+  if (!hasBandwidth && bandwidthInsertIdx >= updated.length) {
+    out.push(`b=AS:${LOOPBACK_BANDWIDTH_KBPS}`);
+  }
+  return out;
+}
+
+/**
+ * Optimizes all m=video sections in a loopback SDP for immediate high-bitrate,
+ * low-pacing-delay delivery without breaking non-video or RTX payloads.
+ */
+function tuneLoopbackSdp(sdp) {
+  if (!sdp || typeof sdp !== 'string') return sdp;
+  const eol = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(/\r?\n/);
+
+  const sessionLines = [];
+  const mediaSections = [];
+  let currentSection = null;
+
+  for (const line of lines) {
+    if (line.startsWith('m=')) {
+      if (currentSection) mediaSections.push(currentSection);
+      currentSection = [line];
+    } else if (currentSection) {
+      currentSection.push(line);
+    } else {
+      sessionLines.push(line);
+    }
+  }
+  if (currentSection) mediaSections.push(currentSection);
+
+  const outLines = sessionLines.slice();
+  for (const section of mediaSections) {
+    if (section[0].startsWith('m=video ')) {
+      outLines.push(...tuneVideoMediaSection(section));
+    } else {
+      outLines.push(...section);
+    }
+  }
+  return outLines.join(eol);
+}
 
 const IPC_CHANNELS = Object.freeze({
   ACTION: 'miniplayer:action',
@@ -199,4 +322,5 @@ module.exports = {
   isValidSessionId,
   sanitizeSdpPayload,
   sanitizeIcePayload,
+  tuneLoopbackSdp,
 };
