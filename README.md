@@ -24,14 +24,6 @@
   <img src="docs/assets/demo.gif" alt="" width="680" />
 </div>
 
-<br />
-
-| Pure Compact Video (`264×214`) | Dropdown Media `⋮` (`Cam` · `Share` · `Video`) |
-| :---: | :---: |
-| <img src="docs/assets/preview-video.png" alt="Pure Compact Video Mode" width="360" /> | <img src="docs/assets/preview-compact-video.png" alt="More Dropdown" width="360" /> |
-| **Audio-Only Pill (`292×78`)** | **Unified Settings & Shortcuts (`⚙`)** |
-| <img src="docs/assets/preview-compact-audio.png" alt="Audio-Only Pill" width="360" /> | <img src="docs/assets/preview-settings.png" alt="Unified Settings & Shortcuts" width="360" /> |
-
 ---
 
 ## Instalasi
