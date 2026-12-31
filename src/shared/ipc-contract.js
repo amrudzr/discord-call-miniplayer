@@ -45,12 +45,13 @@ const SPECIAL_KEY_RE =
 const MAX_ACCELERATOR_LENGTH = 64;
 const MAX_SDP_LENGTH = 65536;
 const MAX_ICE_CANDIDATE_LENGTH = 2048;
-const LOOPBACK_BANDWIDTH_KBPS = 20000;
+const MAX_EXTRA_HEIGHT = 480;
+const LOOPBACK_BANDWIDTH_KBPS = 15000;
 const LOOPBACK_BITRATE_FMTP = Object.freeze([
-  ['x-google-min-bitrate', '4000'],
-  ['x-google-start-bitrate', '12000'],
-  ['x-google-max-bitrate', '20000'],
+  ['x-google-start-bitrate', '4000'],
+  ['x-google-max-bitrate', '15000'],
 ]);
+const ALLOWED_FEATURE_QUERIES = Object.freeze(new Set(['videoStats']));
 const PRIMARY_VIDEO_RTPMAP_RE = /^a=rtpmap:(\d+)\s+(?:VP8|VP9|H264|AV1)\/\d+/i;
 const FMTP_LINE_RE = /^a=fmtp:(\d+)\s+(.*)$/;
 
@@ -184,6 +185,10 @@ const IPC_CHANNELS = Object.freeze({
   UPDATE_SHORTCUT: 'miniplayer:update-shortcut',
   RESET_SHORTCUTS: 'miniplayer:reset-shortcuts',
   SET_PIN_ALL_DESKTOPS: 'miniplayer:set-pin-all-desktops',
+  SYNC_CONTENT_HEIGHT: 'miniplayer:sync-content-height',
+  UPDATE_SETTING: 'miniplayer:update-setting',
+  QUERY_FEATURE: 'miniplayer:query-feature',
+  FEATURE_RESULT: 'miniplayer:feature-result',
   REQUEST_STATE: 'miniplayer:request-state',
   STATE: 'miniplayer:state',
   WEBRTC_OFFER: 'webrtc:offer',
@@ -241,6 +246,15 @@ function isValidAccelerator(accelerator) {
 
 function isValidSessionId(sessionId) {
   return Number.isInteger(sessionId) && sessionId >= 1 && sessionId <= Number.MAX_SAFE_INTEGER;
+}
+
+function isValidExtraHeight(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && Number.isInteger(num) && num >= 0 && num <= MAX_EXTRA_HEIGHT;
+}
+
+function isAllowedFeatureQuery(name) {
+  return typeof name === 'string' && ALLOWED_FEATURE_QUERIES.has(name);
 }
 
 function sanitizeSdpPayload(payload, expectedType) {
@@ -312,14 +326,18 @@ function sanitizeIcePayload(payload) {
 module.exports = {
   ALLOWED_ACTIONS,
   BRIDGE_ACTIONS,
+  ALLOWED_FEATURE_QUERIES,
   MAX_ACCELERATOR_LENGTH,
   MAX_SDP_LENGTH,
   MAX_ICE_CANDIDATE_LENGTH,
+  MAX_EXTRA_HEIGHT,
   IPC_CHANNELS,
   isAllowedAction,
   isBridgeAction,
+  isAllowedFeatureQuery,
   isValidAccelerator,
   isValidSessionId,
+  isValidExtraHeight,
   sanitizeSdpPayload,
   sanitizeIcePayload,
   tuneLoopbackSdp,

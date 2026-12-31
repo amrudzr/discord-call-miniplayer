@@ -3,23 +3,30 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { app, ipcMain, globalShortcut, BrowserWindow } = require('electron');
+const { app, ipcMain, globalShortcut, BrowserWindow, screen } = require('electron');
 const { MiniplayerWindowController } = require('./miniplayer-window');
+const { VIDEO_CHROME_HEIGHT, getExtraDrawerHeight } = require('./window-geometry');
 const {
   IPC_CHANNELS,
   isAllowedAction,
   isBridgeAction,
+  isAllowedFeatureQuery,
   isValidAccelerator,
+  isValidExtraHeight,
   sanitizeSdpPayload,
   sanitizeIcePayload,
   tuneLoopbackSdp,
 } = require('../shared/ipc-contract');
 
 const BRIDGE_PATH = path.join(__dirname, '..', 'renderer', 'discord-bridge.js');
-const ACTIVE_POLL_INTERVAL_MS = 650;
-const IDLE_POLL_INTERVAL_MS = 2000;
-const SIGNALING_POLL_MS = 15;
-const MAX_SIGNALING_TICKS = 200;
+const VIDEO_POLL_INTERVAL_MS = 750;
+const AUDIO_POLL_INTERVAL_MS = 1200;
+const HIDDEN_OR_IDLE_POLL_INTERVAL_MS = 2500;
+const MINIMIZED_IDLE_POLL_INTERVAL_MS = 5000;
+const VIDEO_TARGET_DEBOUNCE_MS = 180;
+const VIDEO_HEAL_COOLDOWN_MS = 2000;
+const SIGNALING_POLL_MS = 40;
+const MAX_SIGNALING_TICKS = 125;
 
 function loadBridgeSource() {
   try {
@@ -41,6 +48,8 @@ function createController({
   reloadSeq = 1,
   forceReinjectBridge = false,
   preserveVisibility = false,
+  manuallyHidden = false,
+  selectedVideoIndex = 0,
   prevMainWindow = null,
 } = {}) {
   const bridgeToken = crypto.randomBytes(24).toString('hex');
@@ -52,22 +61,37 @@ function createController({
   let pollInFlight = false;
   let pollingActive = false;
   let signalingTimer = null;
+  let signalingInFlight = false;
+  let videoTargetTimer = null;
+  let videoStreamActive = false;
+  let lastSenderActive = false;
+  let lastVideoHealAt = 0;
+  let mainWindowMinimizedOrHidden = false;
+  let lastBridgeStateSeq = null;
   let lastStateJson = '';
   let videoSyncInFlight = false;
   let pendingVideoSync = false;
   let disposed = false;
 
   const hookedWebContents = new WeakSet();
+  const throttledWindows = new WeakMap();
   const cleanupListeners = [];
   const ipcHandlers = [];
-  const registeredAccelerators = new Set();
+  const alwaysOnAccelerators = new Set();
+  const callAccelerators = new Set();
+  let callShortcutsActive = false;
 
   const miniplayer = new MiniplayerWindowController({
     reloadSeq,
-    onShortcutsChanged: (shortcuts) => registerAllShortcuts(shortcuts),
+    onShortcutsChanged: (shortcuts) => syncShortcuts(shortcuts, { force: true }),
     onVideoVisibilityChanged: () => syncVideoStream(),
+    onVideoTargetChanged: () => scheduleVideoTargetUpdate(),
     onClosed: () => stopVideoStream(),
   });
+  miniplayer.manuallyHidden = Boolean(manuallyHidden);
+  if (Number.isInteger(selectedVideoIndex) && selectedVideoIndex >= 0) {
+    miniplayer.selectedVideoIndex = selectedVideoIndex;
+  }
 
   function dispatchExpr(method, payload = null) {
     return `window.__DISCORD_MINIPLAYER_DISPATCH__ ? window.__DISCORD_MINIPLAYER_DISPATCH__(${JSON.stringify(
@@ -75,9 +99,9 @@ function createController({
     )}, ${JSON.stringify(method)}, ${JSON.stringify(payload)}) : null`;
   }
 
-  function execBridge(webContents, method, payload = null) {
+  function execBridge(webContents, method, payload = null, userGesture = false) {
     if (!webContents || webContents.isDestroyed()) return Promise.resolve(null);
-    return webContents.executeJavaScript(dispatchExpr(method, payload), true);
+    return webContents.executeJavaScript(dispatchExpr(method, payload), Boolean(userGesture));
   }
 
   function injectBridge(webContents, { replaceExisting = false } = {}) {
@@ -85,7 +109,7 @@ function createController({
     const wrappedSource = `(function(__DMP_TOKEN__, __DMP_REPLACE__){${cachedBridgeSource}\n})(${JSON.stringify(
       bridgeToken
     )}, ${JSON.stringify(Boolean(replaceExisting))});`;
-    webContents.executeJavaScript(wrappedSource, true).catch((err) => {
+    webContents.executeJavaScript(wrappedSource, false).catch((err) => {
       console.error('[DiscordMiniplayer] Bridge injection failed:', err.message);
     });
   }
@@ -95,18 +119,28 @@ function createController({
       clearInterval(signalingTimer);
       signalingTimer = null;
     }
+    signalingInFlight = false;
+  }
+
+  function clearVideoTargetTimer() {
+    if (videoTargetTimer) {
+      clearTimeout(videoTargetTimer);
+      videoTargetTimer = null;
+    }
   }
 
   function startSignalingPoll() {
     stopSignalingPoll();
     let ticks = 0;
     signalingTimer = setInterval(() => {
+      if (signalingInFlight) return;
       ticks += 1;
       if (disposed || !mainDiscordWindow || mainDiscordWindow.isDestroyed() || ticks > MAX_SIGNALING_TICKS) {
         stopSignalingPoll();
         return;
       }
-      execBridge(mainDiscordWindow.webContents, 'drainSignaling', null)
+      signalingInFlight = true;
+      execBridge(mainDiscordWindow.webContents, 'drainSignaling', null, false)
         .then((res) => {
           if (disposed || !res) return;
           for (const item of res.items || []) {
@@ -123,26 +157,85 @@ function createController({
         })
         .catch(() => {
           stopSignalingPoll();
+        })
+        .finally(() => {
+          signalingInFlight = false;
         });
     }, SIGNALING_POLL_MS);
   }
 
   function setDiscordBackgroundThrottling(win, enabled) {
     if (!win || win.isDestroyed()) return;
+    const next = Boolean(enabled);
+    if (throttledWindows.get(win) === next) return;
+    throttledWindows.set(win, next);
     try {
-      win.webContents.setBackgroundThrottling(Boolean(enabled));
+      win.webContents.setBackgroundThrottling(next);
     } catch {
       // ignore
     }
   }
 
-  function stopVideoStream() {
+  function getVideoTargetDimensions() {
+    const size = miniplayer.getSizeForCurrentState();
+    const extraDrawer = getExtraDrawerHeight({
+      settingsOpen: miniplayer.settingsOpen,
+      moreOpen: miniplayer.moreOpen,
+      measuredExtraHeight: miniplayer.measuredExtraHeight,
+    });
+    const stageCssW = Math.max(120, size.width - 18);
+    const stageCssH = Math.max(92, size.height - VIDEO_CHROME_HEIGHT - extraDrawer);
+
+    let scaleFactor = 1;
+    try {
+      const display =
+        miniplayer.win && !miniplayer.win.isDestroyed()
+          ? screen.getDisplayMatching(miniplayer.win.getBounds())
+          : screen.getPrimaryDisplay();
+      if (display && Number.isFinite(display.scaleFactor) && display.scaleFactor > 0) {
+        scaleFactor = display.scaleFactor;
+      }
+    } catch {
+      // fallback to 1
+    }
+
+    return {
+      targetWidth: Math.round(stageCssW * scaleFactor),
+      targetHeight: Math.round(stageCssH * scaleFactor),
+      cssWidth: Math.round(stageCssW),
+    };
+  }
+
+  function scheduleVideoTargetUpdate() {
+    if (disposed || !videoStreamActive) return;
+    clearVideoTargetTimer();
+    videoTargetTimer = setTimeout(() => {
+      videoTargetTimer = null;
+      if (disposed || !videoStreamActive || !mainDiscordWindow || mainDiscordWindow.isDestroyed()) {
+        return;
+      }
+      execBridge(
+        mainDiscordWindow.webContents,
+        'updateVideoTarget',
+        getVideoTargetDimensions(),
+        false
+      ).catch(() => {});
+    }, VIDEO_TARGET_DEBOUNCE_MS);
+  }
+
+  function stopVideoStream({ force = false } = {}) {
     stopSignalingPoll();
+    clearVideoTargetTimer();
     setDiscordBackgroundThrottling(mainDiscordWindow, true);
-    miniplayer.setVideoMeta({ active: false, count: 0, label: '', mirrored: false, streams: [] });
+    if (!videoStreamActive && !force) {
+      return;
+    }
+    videoStreamActive = false;
+    lastSenderActive = false;
+    miniplayer.setVideoMeta({ active: false, count: 0, label: '', isOwn: false, mirrored: false, streams: [] });
     miniplayer.sendToMiniplayer(IPC_CHANNELS.WEBRTC_STOP, null);
     if (mainDiscordWindow && !mainDiscordWindow.isDestroyed()) {
-      execBridge(mainDiscordWindow.webContents, 'stopVideo', null).catch(() => {});
+      execBridge(mainDiscordWindow.webContents, 'stopVideo', null, false).catch(() => {});
     }
   }
 
@@ -168,15 +261,18 @@ function createController({
     const payload = {
       selectedIndex: miniplayer.selectedVideoIndex,
       userSwitched,
+      ...getVideoTargetDimensions(),
     };
 
-    execBridge(mainDiscordWindow.webContents, 'startVideo', payload)
+    execBridge(mainDiscordWindow.webContents, 'startVideo', payload, true)
       .then((res) => {
         if (disposed) return;
         if (!res || !res.active) {
           stopVideoStream();
           return;
         }
+        videoStreamActive = true;
+        lastSenderActive = true;
         if (Number.isInteger(res.index)) {
           miniplayer.selectedVideoIndex = res.index;
         }
@@ -185,6 +281,7 @@ function createController({
           index: res.index,
           count: res.count,
           label: res.label || '',
+          isOwn: Boolean(res.isOwn),
           mirrored: Boolean(res.mirrored),
           streams: Array.isArray(res.streams) ? res.streams : [],
         });
@@ -210,11 +307,28 @@ function createController({
       });
   }
 
-  function getNextPollDelay() {
-    if (miniplayer.lastCallState.inCall || miniplayer.isVisible()) {
-      return ACTIVE_POLL_INTERVAL_MS;
+  function updateMainWindowActivityState(win) {
+    if (!win || win.isDestroyed()) {
+      mainWindowMinimizedOrHidden = true;
+      return;
     }
-    return IDLE_POLL_INTERVAL_MS;
+    try {
+      mainWindowMinimizedOrHidden = win.isMinimized() || !win.isVisible();
+    } catch {
+      mainWindowMinimizedOrHidden = false;
+    }
+  }
+
+  function getNextPollDelay() {
+    const inCall = Boolean(miniplayer.lastCallState.inCall);
+    const visible = miniplayer.isVisible();
+    if (inCall && visible) {
+      return miniplayer.shouldShowVideoStage() ? VIDEO_POLL_INTERVAL_MS : AUDIO_POLL_INTERVAL_MS;
+    }
+    if (!inCall && mainWindowMinimizedOrHidden) {
+      return MINIMIZED_IDLE_POLL_INTERVAL_MS;
+    }
+    return HIDDEN_OR_IDLE_POLL_INTERVAL_MS;
   }
 
   function scheduleNextPoll(delayMs = getNextPollDelay()) {
@@ -226,26 +340,71 @@ function createController({
     }, delayMs);
   }
 
+  function maybeHealVideoSender(inCall, visibleVideoCount, senderActive) {
+    if (
+      !inCall ||
+      visibleVideoCount <= 0 ||
+      senderActive !== false ||
+      !miniplayer.isVisible() ||
+      !miniplayer.rendererReady ||
+      !miniplayer.shouldShowVideoStage()
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastVideoHealAt < VIDEO_HEAL_COOLDOWN_MS) return;
+    lastVideoHealAt = now;
+    syncVideoStream();
+  }
+
   function pollCallState() {
     if (disposed || pollInFlight) return;
     if (!mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
     const wc = mainDiscordWindow.webContents;
     if (!wc || wc.isDestroyed() || !isDiscordMainUrl(wc.getURL())) {
-      scheduleNextPoll(IDLE_POLL_INTERVAL_MS);
+      scheduleNextPoll(MINIMIZED_IDLE_POLL_INTERVAL_MS);
       return;
     }
 
     pollInFlight = true;
-    execBridge(wc, 'getState', null)
+    const reqPayload = lastBridgeStateSeq !== null ? { sinceSeq: lastBridgeStateSeq } : null;
+    execBridge(wc, 'getState', reqPayload, false)
       .then((state) => {
-        if (disposed || !state || typeof state !== 'object') return;
-        const json = JSON.stringify(state);
-        if (json === lastStateJson) return;
-        lastStateJson = json;
-        miniplayer.updateCallState(state);
+        if (disposed) return;
+        if (!state || typeof state !== 'object') {
+          lastBridgeStateSeq = null;
+          return;
+        }
+        if (state.unchanged === true) {
+          if (Number.isInteger(state.seq)) lastBridgeStateSeq = state.seq;
+          maybeHealVideoSender(
+            miniplayer.lastCallState.inCall,
+            miniplayer.lastCallState.visibleVideoCount,
+            lastSenderActive
+          );
+          return;
+        }
+        const { seq, unchanged: _unchanged, senderActive, ...cleanState } = state;
+        if (typeof senderActive === 'boolean') {
+          lastSenderActive = senderActive;
+        }
+        if (Number.isInteger(seq)) {
+          lastBridgeStateSeq = seq;
+        } else {
+          const json = JSON.stringify(cleanState);
+          if (json === lastStateJson) return;
+          lastStateJson = json;
+        }
+        miniplayer.updateCallState(cleanState);
+        syncShortcuts(miniplayer.config.shortcuts);
+        maybeHealVideoSender(
+          cleanState.inCall,
+          cleanState.visibleVideoCount,
+          typeof senderActive === 'boolean' ? senderActive : true
+        );
       })
       .catch(() => {
-        // Window may be reloading
+        lastBridgeStateSeq = null;
       })
       .finally(() => {
         pollInFlight = false;
@@ -255,7 +414,7 @@ function createController({
 
   function startPolling() {
     pollingActive = true;
-    scheduleNextPoll(ACTIVE_POLL_INTERVAL_MS);
+    scheduleNextPoll(VIDEO_POLL_INTERVAL_MS);
   }
 
   function stopPolling() {
@@ -283,7 +442,7 @@ function createController({
     if (!isBridgeAction(action)) return;
     if (!mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
 
-    execBridge(mainDiscordWindow.webContents, 'action', { action })
+    execBridge(mainDiscordWindow.webContents, 'action', { action }, true)
       .then((res) => {
         if (disposed) return;
         if (action === 'toggle-screenshare' && res && res.startedPicker) {
@@ -296,21 +455,58 @@ function createController({
       .catch(() => {});
   }
 
-  function unregisterAllShortcuts() {
-    for (const accel of registeredAccelerators) {
+  function unregisterAcceleratorSet(setRef) {
+    for (const accel of setRef) {
       try {
         globalShortcut.unregister(accel);
       } catch {
         // ignore
       }
     }
-    registeredAccelerators.clear();
+    setRef.clear();
   }
 
-  function registerAllShortcuts(shortcuts) {
-    unregisterAllShortcuts();
-    const map = {
-      toggleMiniplayer: () => miniplayer.toggleManual(),
+  function unregisterAllShortcuts() {
+    unregisterAcceleratorSet(callAccelerators);
+    unregisterAcceleratorSet(alwaysOnAccelerators);
+    callShortcutsActive = false;
+  }
+
+  function registerShortcutEntry(targetSet, key, accel, handler) {
+    if (!isValidAccelerator(accel)) return;
+    try {
+      if (globalShortcut.register(accel, handler)) {
+        targetSet.add(accel);
+      }
+    } catch (err) {
+      console.warn(`[DiscordMiniplayer] Failed to register ${key} (${accel}):`, err.message);
+    }
+  }
+
+  // Call-scoped shortcuts prevent hijacking OS/IDE combos when not in a voice call (BUG-03)
+  function syncShortcuts(shortcuts, { force = false } = {}) {
+    if (disposed) return;
+    const shouldActivateCallShortcuts = Boolean(miniplayer.lastCallState.inCall);
+
+    if (force || alwaysOnAccelerators.size === 0) {
+      unregisterAcceleratorSet(alwaysOnAccelerators);
+      const toggleAccel = shortcuts && shortcuts.toggleMiniplayer;
+      registerShortcutEntry(alwaysOnAccelerators, 'toggleMiniplayer', toggleAccel, () =>
+        miniplayer.toggleManual()
+      );
+    }
+
+    if (!force && shouldActivateCallShortcuts === callShortcutsActive) {
+      return;
+    }
+
+    unregisterAcceleratorSet(callAccelerators);
+    callShortcutsActive = shouldActivateCallShortcuts;
+    if (!shouldActivateCallShortcuts) {
+      return;
+    }
+
+    const callMap = {
       toggleMute: () => sendActionToDiscord('toggle-mute'),
       toggleDeafen: () => sendActionToDiscord('toggle-deafen'),
       toggleCamera: () => sendActionToDiscord('toggle-camera'),
@@ -320,16 +516,8 @@ function createController({
       disconnect: () => sendActionToDiscord('disconnect'),
     };
 
-    for (const [key, handler] of Object.entries(map)) {
-      const accel = shortcuts && shortcuts[key];
-      if (!isValidAccelerator(accel)) continue;
-      try {
-        if (globalShortcut.register(accel, handler)) {
-          registeredAccelerators.add(accel);
-        }
-      } catch (err) {
-        console.warn(`[DiscordMiniplayer] Failed to register ${key} (${accel}):`, err.message);
-      }
+    for (const [key, handler] of Object.entries(callMap)) {
+      registerShortcutEntry(callAccelerators, key, shortcuts && shortcuts[key], handler);
     }
   }
 
@@ -378,9 +566,31 @@ function createController({
     onMiniplayerIpc(IPC_CHANNELS.SET_PIN_ALL_DESKTOPS, (_event, enabled) =>
       miniplayer.setPinAllDesktops(enabled)
     );
+    onMiniplayerIpc(IPC_CHANNELS.SYNC_CONTENT_HEIGHT, (_event, extraHeight) => {
+      if (!isValidExtraHeight(extraHeight)) return;
+      miniplayer.setMeasuredExtraHeight(Number(extraHeight));
+    });
+    onMiniplayerIpc(IPC_CHANNELS.UPDATE_SETTING, (_event, payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      miniplayer.updateConfigSetting(payload.key, payload.value);
+    });
+    onMiniplayerIpc(IPC_CHANNELS.QUERY_FEATURE, (_event, payload) => {
+      const name = payload && typeof payload === 'object' ? payload.name : payload;
+      if (!isAllowedFeatureQuery(name)) return;
+      if (!mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
+      const bridgeMethod = name === 'videoStats' ? 'getVideoStats' : null;
+      if (!bridgeMethod) return;
+      execBridge(mainDiscordWindow.webContents, bridgeMethod, null, false)
+        .then((data) => {
+          if (!disposed) {
+            miniplayer.sendToMiniplayer(IPC_CHANNELS.FEATURE_RESULT, { name, data });
+          }
+        })
+        .catch(() => {});
+    });
     onMiniplayerIpc(IPC_CHANNELS.REQUEST_STATE, () => {
       miniplayer.markRendererReady();
-      miniplayer.pushRenderState();
+      miniplayer.pushRenderState({ force: true });
       syncVideoStream();
     });
 
@@ -388,7 +598,7 @@ function createController({
       const answer = sanitizeSdpPayload(rawAnswer, 'answer');
       if (!answer || !mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
       answer.sdp = tuneLoopbackSdp(answer.sdp);
-      execBridge(mainDiscordWindow.webContents, 'setAnswer', answer).catch((err) => {
+      execBridge(mainDiscordWindow.webContents, 'setAnswer', answer, false).catch((err) => {
         console.warn('[DiscordMiniplayer] WebRTC answer error:', err && err.message ? err.message : err);
       });
     });
@@ -400,7 +610,7 @@ function createController({
     onMiniplayerIpc(IPC_CHANNELS.WEBRTC_ICE, (_event, rawIce) => {
       const ice = sanitizeIcePayload(rawIce);
       if (!ice || !mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
-      execBridge(mainDiscordWindow.webContents, 'addIce', ice).catch(() => {});
+      execBridge(mainDiscordWindow.webContents, 'addIce', ice, false).catch(() => {});
     });
   }
 
@@ -416,6 +626,7 @@ function createController({
         setDiscordBackgroundThrottling(mainDiscordWindow, true);
       }
       mainDiscordWindow = nextWin;
+      updateMainWindowActivityState(nextWin);
     };
 
     const maybeInject = (replaceExisting = false) => {
@@ -423,6 +634,7 @@ function createController({
       const url = wc.getURL();
       if (isDiscordMainUrl(url)) {
         switchMainWindow(win);
+        lastBridgeStateSeq = null;
         lastStateJson = '';
         injectBridge(wc, { replaceExisting });
         startPolling();
@@ -442,9 +654,24 @@ function createController({
         startPolling();
       }
     };
+    const onWindowActive = () => {
+      if (mainDiscordWindow === win) {
+        mainWindowMinimizedOrHidden = false;
+        if (pollingActive && !pollInFlight && !miniplayer.lastCallState.inCall) {
+          scheduleNextPoll(150);
+        }
+      }
+    };
+    const onWindowInactive = () => {
+      if (mainDiscordWindow === win) {
+        updateMainWindowActivityState(win);
+      }
+    };
     const onClosed = () => {
       if (mainDiscordWindow === win) {
         mainDiscordWindow = null;
+        mainWindowMinimizedOrHidden = true;
+        lastBridgeStateSeq = null;
         lastStateJson = '';
         stopPolling();
         stopVideoStream();
@@ -454,6 +681,11 @@ function createController({
 
     wc.on('did-finish-load', onDidFinishLoad);
     wc.on('did-navigate-in-page', onDidNavigateInPage);
+    win.on('focus', onWindowActive);
+    win.on('show', onWindowActive);
+    win.on('restore', onWindowActive);
+    win.on('minimize', onWindowInactive);
+    win.on('hide', onWindowInactive);
     win.on('closed', onClosed);
 
     cleanupListeners.push(() => {
@@ -462,6 +694,11 @@ function createController({
         wc.removeListener('did-navigate-in-page', onDidNavigateInPage);
       }
       if (!win.isDestroyed()) {
+        win.removeListener('focus', onWindowActive);
+        win.removeListener('show', onWindowActive);
+        win.removeListener('restore', onWindowActive);
+        win.removeListener('minimize', onWindowInactive);
+        win.removeListener('hide', onWindowInactive);
         win.removeListener('closed', onClosed);
       }
     });
@@ -481,11 +718,11 @@ function createController({
 
     const bootstrap = () => {
       if (disposed) return;
-      registerAllShortcuts(miniplayer.config.shortcuts);
+      syncShortcuts(miniplayer.config.shortcuts, { force: true });
       for (const win of BrowserWindow.getAllWindows()) {
         hookWindow(win, { replaceBridge: forceReinjectBridge });
       }
-      if (preserveVisibility) {
+      if (preserveVisibility && !miniplayer.manuallyHidden) {
         miniplayer.show();
       }
     };
@@ -502,6 +739,8 @@ function createController({
   function getReloadSnapshot() {
     return {
       wasVisible: miniplayer.isVisible(),
+      manuallyHidden: Boolean(miniplayer.manuallyHidden),
+      selectedVideoIndex: miniplayer.selectedVideoIndex,
       mainDiscordWindow:
         mainDiscordWindow && !mainDiscordWindow.isDestroyed() ? mainDiscordWindow : null,
     };
@@ -513,13 +752,17 @@ function createController({
 
     stopPolling();
     stopSignalingPoll();
+    clearVideoTargetTimer();
     setDiscordBackgroundThrottling(mainDiscordWindow, true);
     unregisterAllShortcuts();
 
     if (mainDiscordWindow && !mainDiscordWindow.isDestroyed()) {
-      execBridge(mainDiscordWindow.webContents, forReload ? 'teardown' : 'stopVideo', null).catch(
-        () => {}
-      );
+      execBridge(
+        mainDiscordWindow.webContents,
+        forReload ? 'teardown' : 'stopVideo',
+        null,
+        false
+      ).catch(() => {});
     }
 
     app.removeListener('browser-window-created', onBrowserWindowCreated);

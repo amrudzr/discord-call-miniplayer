@@ -84,6 +84,14 @@ function clearSrcRequireCache() {
   }
 }
 
+function readTriggerMtime(triggerPath) {
+  try {
+    return fs.statSync(triggerPath).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
+
 function readTriggerNonce(triggerPath) {
   try {
     if (!fs.existsSync(triggerPath)) return null;
@@ -105,11 +113,14 @@ function startSupervisor() {
   let reloadTimer = null;
   let reloadSeq = 0;
   let isReloading = false;
+  let lastTriggerMtimeMs = readTriggerMtime(triggerPath);
   let lastTriggerNonce = readTriggerNonce(triggerPath);
 
   function mountController({ isHotReload = false } = {}) {
     const version = readPackageVersion();
     let preserveVisibility = false;
+    let manuallyHidden = false;
+    let selectedVideoIndex = 0;
     let prevMainWindow = null;
 
     if (activeController) {
@@ -118,6 +129,10 @@ function startSupervisor() {
           ? activeController.getReloadSnapshot()
           : {};
         preserveVisibility = Boolean(snapshot.wasVisible);
+        manuallyHidden = Boolean(snapshot.manuallyHidden);
+        if (Number.isInteger(snapshot.selectedVideoIndex) && snapshot.selectedVideoIndex >= 0) {
+          selectedVideoIndex = snapshot.selectedVideoIndex;
+        }
         prevMainWindow = snapshot.mainDiscordWindow || null;
         activeController.dispose({ forReload: isHotReload });
       } catch (err) {
@@ -135,6 +150,8 @@ function startSupervisor() {
       reloadSeq,
       forceReinjectBridge: isHotReload,
       preserveVisibility,
+      manuallyHidden,
+      selectedVideoIndex,
       prevMainWindow,
     });
     activeController.start();
@@ -149,6 +166,9 @@ function startSupervisor() {
 
   function performHotReload() {
     if (isReloading) return;
+    const mtimeMs = readTriggerMtime(triggerPath);
+    if (mtimeMs < 0 || mtimeMs === lastTriggerMtimeMs) return;
+    lastTriggerMtimeMs = mtimeMs;
     const nonce = readTriggerNonce(triggerPath);
     if (!nonce || nonce === lastTriggerNonce) return;
     lastTriggerNonce = nonce;

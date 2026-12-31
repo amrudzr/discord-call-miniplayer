@@ -435,11 +435,20 @@ test('discord-bridge always excludes own camera and own screen share, keeping on
 
   const state = env.dispatch('getState');
   assert.equal(state.inCall, true);
-  assert.equal(state.visibleVideoCount, 1);
+  assert.equal(state.visibleVideoCount, 2);
 
   const started = await env.dispatch('startVideo', { selectedIndex: 0 });
   assert.equal(started.active, true);
   assert.equal(started.label, 'Raka');
+  assert.equal(started.isOwn, false);
+  assert.equal(started.streams.length, 2);
+  assert.equal(started.streams[1].isOwn, true);
+  assert.equal(started.streams[1].label, 'Amru');
+
+  const ownSelected = await env.dispatch('startVideo', { selectedIndex: 1, userSwitched: true });
+  assert.equal(ownSelected.reused, true);
+  assert.equal(ownSelected.isOwn, true);
+  assert.equal(ownSelected.label, 'Amru');
 });
 
 test('discord-bridge keeps peer screen share ahead of peer camera and excludes lone own screen share', async () => {
@@ -682,26 +691,27 @@ test('tuneLoopbackSdp configures b=AS and x-google bitrate params on all m=video
   const audioIdx = lines.indexOf('m=audio 9 UDP/TLS/RTP/SAVPF 111');
   assert.equal(lines[audioIdx + 1], 'a=rtpmap:111 opus/48000/2');
 
-  // First m=video has no c=IN line -> b=AS:20000 sits immediately before a=rtcp
+  // First m=video has no c=IN line -> b=AS:15000 sits immediately before a=rtcp
   const v1Idx = lines.indexOf('m=video 9 UDP/TLS/RTP/SAVPF 96 97 100');
-  assert.equal(lines[v1Idx + 1], 'b=AS:20000');
+  assert.equal(lines[v1Idx + 1], 'b=AS:15000');
   assert.equal(lines[v1Idx + 2], 'a=rtcp:9 IN IP4 0.0.0.0');
 
-  // Second m=video has c=IN -> b=AS:20000 sits right after c=IN
+  // Second m=video has c=IN -> b=AS:15000 sits right after c=IN
   const v2Idx = lines.indexOf('m=video 9 UDP/TLS/RTP/SAVPF 98 99');
   assert.equal(lines[v2Idx + 1], 'c=IN IP4 0.0.0.0');
-  assert.equal(lines[v2Idx + 2], 'b=AS:20000');
+  assert.equal(lines[v2Idx + 2], 'b=AS:15000');
 
-  // Primary codecs get x-google bitrate params (including VP8 which lacked fmtp)
-  assert.ok(lines.includes('a=fmtp:96 x-google-min-bitrate=4000;x-google-start-bitrate=12000;x-google-max-bitrate=20000'));
+  // Primary codecs get start/max bitrate params WITHOUT forced x-google-min-bitrate floor
+  assert.equal(tuned.includes('x-google-min-bitrate'), false);
+  assert.ok(lines.includes('a=fmtp:96 x-google-start-bitrate=4000;x-google-max-bitrate=15000'));
   assert.ok(
     lines.includes(
-      'a=fmtp:100 level-asymmetry-allowed=1;profile-level-id=42e01f;x-google-min-bitrate=4000;x-google-start-bitrate=12000;x-google-max-bitrate=20000'
+      'a=fmtp:100 level-asymmetry-allowed=1;profile-level-id=42e01f;x-google-start-bitrate=4000;x-google-max-bitrate=15000'
     )
   );
   assert.ok(
     lines.includes(
-      'a=fmtp:98 profile-id=0;x-google-min-bitrate=4000;x-google-start-bitrate=12000;x-google-max-bitrate=20000'
+      'a=fmtp:98 profile-id=0;x-google-start-bitrate=4000;x-google-max-bitrate=15000'
     )
   );
   // RTX fmtp is preserved verbatim
@@ -768,6 +778,7 @@ test('discord-bridge clones tracks with motion hint, prioritizes low-latency cod
           }
           senderHistory.push({
             idx,
+            active: enc.active,
             maxBitrate: enc.maxBitrate,
             maxFramerate: enc.maxFramerate,
             scaleResolutionDownBy: enc.scaleResolutionDownBy,
@@ -884,8 +895,8 @@ test('discord-bridge clones tracks with motion hint, prioritizes low-latency cod
     ctx
   );
 
-  // Start with index 0 active -> sender 0 gets 12 Mbps/60fps even when first extended call falls back,
-  // sender 1 gets standby 800 kbps/15fps/scale 2
+  // Start with index 0 active -> sender 0 gets active 10 Mbps/60fps even when first extended call falls back,
+  // sender 1 is paused (active: false) for 0% background encoding cost
   const started = await mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'startVideo', {
     selectedIndex: 0,
   });
@@ -896,14 +907,13 @@ test('discord-bridge clones tracks with motion hint, prioritizes low-latency cod
 
   const lastForIdx0 = senderHistory.filter((e) => e.idx === 0).pop();
   const lastForIdx1 = senderHistory.filter((e) => e.idx === 1).pop();
-  assert.equal(lastForIdx0.maxBitrate, 12_000_000);
+  assert.equal(lastForIdx0.active, true);
+  assert.equal(lastForIdx0.maxBitrate, 10_000_000);
   assert.equal(lastForIdx0.maxFramerate, 60);
   assert.equal(lastForIdx0.scaleResolutionDownBy, 1);
-  assert.equal(lastForIdx1.maxBitrate, 800_000);
-  assert.equal(lastForIdx1.maxFramerate, 15);
-  assert.equal(lastForIdx1.scaleResolutionDownBy, 2);
+  assert.equal(lastForIdx1.active, false);
 
-  // Switching to slot 1 promotes slot 1 and demotes slot 0 without closing connection
+  // Switching to slot 1 promotes slot 1 and pauses slot 0 without closing connection
   senderHistory.length = 0;
   const switched = await mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'startVideo', {
     selectedIndex: 1,
@@ -912,10 +922,10 @@ test('discord-bridge clones tracks with motion hint, prioritizes low-latency cod
   assert.equal(switched.reused, true);
   const promoted = senderHistory.filter((e) => e.idx === 1).pop();
   const demoted = senderHistory.filter((e) => e.idx === 0).pop();
-  assert.equal(promoted.maxBitrate, 12_000_000);
+  assert.equal(promoted.active, true);
+  assert.equal(promoted.maxBitrate, 10_000_000);
   assert.equal(promoted.maxFramerate, 60);
-  assert.equal(demoted.maxBitrate, 800_000);
-  assert.equal(demoted.maxFramerate, 15);
+  assert.equal(demoted.active, false);
 
   // Stopping stops ONLY cloned tracks, never Discord's own tracks
   mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'stopVideo');

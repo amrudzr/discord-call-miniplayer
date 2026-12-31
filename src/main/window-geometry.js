@@ -8,13 +8,13 @@ const SIZE_LIMITS = Object.freeze({
 });
 
 const WINDOW_SIZES = Object.freeze({
-  audio: Object.freeze({ width: 292, height: 78 }),
-  video: Object.freeze({ width: 264, height: 214 }),
+  audio: Object.freeze({ width: 220, height: 78 }),
+  video: Object.freeze({ width: 220, height: 184 }),
 });
 
 const VIDEO_CHROME_HEIGHT = 88;
 const MORE_DRAWER_HEIGHT = 44;
-const SETTINGS_DRAWER_HEIGHT = 256;
+const SETTINGS_DRAWER_HEIGHT = 276;
 
 function clampCustomDimension(value, min, max) {
   if (value === null || value === undefined) return null;
@@ -23,7 +23,15 @@ function clampCustomDimension(value, min, max) {
   return Math.min(max, Math.max(min, Math.round(num)));
 }
 
-function getExtraDrawerHeight({ settingsOpen = false, moreOpen = false } = {}) {
+function getExtraDrawerHeight({
+  settingsOpen = false,
+  moreOpen = false,
+  measuredExtraHeight = null,
+} = {}) {
+  if (!settingsOpen && !moreOpen) return 0;
+  if (Number.isFinite(measuredExtraHeight) && measuredExtraHeight >= 0) {
+    return Math.min(480, Math.round(measuredExtraHeight));
+  }
   if (settingsOpen) return SETTINGS_DRAWER_HEIGHT;
   if (moreOpen) return MORE_DRAWER_HEIGHT;
   return 0;
@@ -35,6 +43,7 @@ function computeWindowSize({
   customVideoHeight = null,
   settingsOpen = false,
   moreOpen = false,
+  measuredExtraHeight = null,
 } = {}) {
   const baseTemplate = hasVideo ? WINDOW_SIZES.video : WINDOW_SIZES.audio;
 
@@ -61,7 +70,7 @@ function computeWindowSize({
     }
   }
 
-  height += getExtraDrawerHeight({ settingsOpen, moreOpen });
+  height += getExtraDrawerHeight({ settingsOpen, moreOpen, measuredExtraHeight });
   return { width, height };
 }
 
@@ -70,8 +79,9 @@ function computeResizeBounds({
   startHeight = WINDOW_SIZES.audio.height,
   settingsOpen = false,
   moreOpen = false,
+  measuredExtraHeight = null,
 } = {}) {
-  const extraDrawer = getExtraDrawerHeight({ settingsOpen, moreOpen });
+  const extraDrawer = getExtraDrawerHeight({ settingsOpen, moreOpen, measuredExtraHeight });
   const minHeight = hasVideo
     ? VIDEO_CHROME_HEIGHT + SIZE_LIMITS.minVideoHeight + extraDrawer
     : startHeight;
@@ -92,8 +102,9 @@ function computeVideoHeightFromWindowHeight({
   windowHeight,
   settingsOpen = false,
   moreOpen = false,
+  measuredExtraHeight = null,
 } = {}) {
-  const extraDrawer = getExtraDrawerHeight({ settingsOpen, moreOpen });
+  const extraDrawer = getExtraDrawerHeight({ settingsOpen, moreOpen, measuredExtraHeight });
   return clampCustomDimension(
     windowHeight - VIDEO_CHROME_HEIGHT - extraDrawer,
     SIZE_LIMITS.minVideoHeight,

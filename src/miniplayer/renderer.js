@@ -39,23 +39,23 @@
   const btnResetShortcuts = document.getElementById('btnResetShortcuts');
 
   const SHORTCUT_LABELS = [
-    ['toggleMiniplayer', 'Toggle Miniplayer'],
-    ['toggleMute', 'Mute / Unmute'],
-    ['toggleDeafen', 'Deafen / Undeafen'],
-    ['toggleCamera', 'Camera On / Off'],
-    ['toggleScreenShare', 'Share Screen'],
-    ['toggleVideoPanel', 'Show / Hide Video'],
-    ['nextVideo', 'Next Video Feed'],
-    ['disconnect', 'Leave Call'],
+    ['toggleMute', 'Mute', 'call'],
+    ['toggleDeafen', 'Deafen', 'call'],
+    ['toggleCamera', 'Camera', 'call'],
+    ['toggleScreenShare', 'Share Screen', 'call'],
+    ['disconnect', 'Leave Call', 'call'],
+    ['toggleMiniplayer', 'Miniplayer', 'window'],
+    ['toggleVideoPanel', 'Toggle Video', 'window'],
+    ['nextVideo', 'Next Video', 'window'],
   ];
 
   const GENERIC_NAME_RE =
     /^(?:voice connected|terhubung ke suara|direct messages?|pesan langsung|discord call|stream\s+\d+|video|not in call)$/i;
 
   let currentState = { inCall: false };
-  let currentVideoMeta = { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+  let currentVideoMeta = { active: false, index: 0, count: 0, label: '', isOwn: false, mirrored: false, streams: [] };
   let currentSettings = {
-    opacity: 0.94,
+    opacity: 1,
     pinAllDesktops: true,
     showVideo: true,
     shortcuts: {},
@@ -68,9 +68,42 @@
   let resyncTimer = null;
   let zeroDelayTimer = null;
   let timerInterval = null;
+  let opacityRafId = null;
+  let pendingOpacity = null;
+  let heightSyncRafId = null;
+  let lastReportedExtraHeight = null;
+  let lastTimerText = '';
+  let lastTimerTarget = null;
+  let lastTimerActive = null;
   const videoElementsByStreamId = new Map();
   const shortcutButtons = new Map();
   let shortcutsBuilt = false;
+
+  // Dirty-checked DOM mutators to avoid redundant style/paint invalidations
+  function setText(el, text) {
+    const next = String(text);
+    if (el.textContent !== next) el.textContent = next;
+  }
+
+  function setAttr(el, name, val) {
+    const next = String(val);
+    if (el.getAttribute(name) !== next) el.setAttribute(name, next);
+  }
+
+  function setClassName(el, cls) {
+    if (el.className !== cls) el.className = cls;
+  }
+
+  function setDisplay(el, val) {
+    if (el.style.display !== val) el.style.display = val;
+  }
+
+  function toggleClass(el, cls, force) {
+    const shouldHave = Boolean(force);
+    if (el.classList.contains(cls) !== shouldHave) {
+      el.classList.toggle(cls, shouldHave);
+    }
+  }
 
   // --- Drag ONLY via Top-Center Three-Dots Button (Hand Cursor) ---
   let isDragging = false;
@@ -95,6 +128,7 @@
   }
   btnDragHandle.addEventListener('pointerup', endDrag);
   btnDragHandle.addEventListener('pointercancel', endDrag);
+  btnDragHandle.addEventListener('lostpointercapture', endDrag);
   window.addEventListener('blur', endDrag);
 
   // --- Corner Resize Handle (nwse-resize + dblclick reset) ---
@@ -120,6 +154,7 @@
   }
   resizeHandle.addEventListener('pointerup', endResize);
   resizeHandle.addEventListener('pointercancel', endResize);
+  resizeHandle.addEventListener('lostpointercapture', endResize);
   window.addEventListener('blur', endResize);
   resizeHandle.addEventListener('dblclick', (e) => {
     e.preventDefault();
@@ -156,17 +191,24 @@
         : videoElementsByStreamId.size === 1 && Boolean(currentVideoMeta.mirrored);
       const isActive = targetStreamId ? streamId === targetStreamId : !anyActive;
 
-      el.classList.toggle('mirrored', isMirrored);
-      el.classList.toggle('active', isActive);
-      if (isActive) anyActive = true;
+      toggleClass(el, 'mirrored', isMirrored);
+      toggleClass(el, 'active', isActive);
+      if (isActive) {
+        anyActive = true;
+        if (el.paused) el.play().catch(() => {});
+      } else if (!el.paused) {
+        // Release inactive video decoder pipeline while keeping slot attached
+        el.pause();
+      }
     }
 
     // Fallback: if streamId metadata hasn't matched any mounted slot yet, activate first slot
     if (!anyActive && videoElementsByStreamId.size > 0) {
       const firstEl = videoElementsByStreamId.values().next().value;
       if (firstEl) {
-        firstEl.classList.add('active');
-        firstEl.classList.toggle('mirrored', Boolean(currentVideoMeta.mirrored));
+        toggleClass(firstEl, 'active', true);
+        toggleClass(firstEl, 'mirrored', Boolean(currentVideoMeta.mirrored));
+        if (firstEl.paused) firstEl.play().catch(() => {});
       }
     }
 
@@ -291,8 +333,7 @@
           videoElementsByStreamId.set(streamId, el);
         }
         el.srcObject = stream;
-        el.play().catch(() => {});
-        videoPlaceholder.classList.add('hidden');
+        toggleClass(videoPlaceholder, 'hidden', true);
         syncVideoSlots();
 
         if (!zeroDelayTimer) {
@@ -378,30 +419,99 @@
     return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
   }
 
+  function isVideoModeActive() {
+    return Boolean(
+      currentSettings.showVideo &&
+        currentState.inCall &&
+        (currentState.visibleVideoCount || 0) > 0
+    );
+  }
+
   function updateTimer() {
     const active = Boolean(currentState.inCall && currentState.connectedAt);
+    const target = isVideoModeActive() ? 'video' : 'audio';
     const text = active ? formatDuration(Date.now() - currentState.connectedAt) : '00:00';
-    audioTimerEl.textContent = text;
-    videoTimerEl.textContent = text;
-    audioTimerEl.style.display = active ? 'inline' : 'none';
-    videoTimerEl.style.display = active ? 'inline' : 'none';
+    if (text === lastTimerText && target === lastTimerTarget && active === lastTimerActive) return;
+    lastTimerText = text;
+    lastTimerTarget = target;
+    lastTimerActive = active;
+
+    const targetEl = target === 'video' ? videoTimerEl : audioTimerEl;
+    setText(targetEl, text);
+    setDisplay(targetEl, active ? 'inline' : 'none');
   }
 
   function syncTimerLifecycle() {
-    const shouldTick = Boolean(currentState.inCall && currentState.connectedAt);
+    const shouldTick = Boolean(
+      !document.hidden && currentState.inCall && currentState.connectedAt
+    );
     if (shouldTick && !timerInterval) {
       timerInterval = setInterval(updateTimer, 1000);
     } else if (!shouldTick && timerInterval) {
       clearInterval(timerInterval);
       timerInterval = null;
     }
-    updateTimer();
+    if (!document.hidden) {
+      updateTimer();
+    }
+  }
+
+  document.addEventListener('visibilitychange', syncTimerLifecycle);
+
+  // Auto-fit drawer height so future UI controls never clip under overflow:hidden (ARCH-01)
+  function scheduleDrawerHeightSync() {
+    const openDrawer = currentSettings.settingsOpen
+      ? settingsDrawer
+      : currentSettings.moreOpen
+      ? moreDrawer
+      : null;
+    if (!openDrawer) {
+      lastReportedExtraHeight = null;
+      return;
+    }
+    if (heightSyncRafId !== null) return;
+    heightSyncRafId = requestAnimationFrame(() => {
+      heightSyncRafId = null;
+      const targetDrawer = currentSettings.settingsOpen
+        ? settingsDrawer
+        : currentSettings.moreOpen
+        ? moreDrawer
+        : null;
+      if (!targetDrawer || targetDrawer.classList.contains('hidden')) return;
+      const measured = Math.ceil(Math.max(targetDrawer.scrollHeight, targetDrawer.offsetHeight)) + 4;
+      if (measured > 0 && measured !== lastReportedExtraHeight) {
+        lastReportedExtraHeight = measured;
+        window.miniplayerAPI.syncContentHeight(measured);
+      }
+    });
+  }
+
+  if (typeof ResizeObserver === 'function') {
+    const drawerResizeObserver = new ResizeObserver(() => {
+      scheduleDrawerHeightSync();
+    });
+    drawerResizeObserver.observe(settingsDrawer);
+    drawerResizeObserver.observe(moreDrawer);
   }
 
   function formatAcceleratorForDisplay(accel) {
     return String(accel || '')
       .replace(/CommandOrControl/g, 'Ctrl')
-      .replace(/ArrowRight/g, 'Right');
+      .split('+')
+      .map((token) => {
+        if (token === 'ArrowRight' || token === 'Right') return '→';
+        if (token === 'ArrowLeft' || token === 'Left') return '←';
+        if (token === 'ArrowUp' || token === 'Up') return '↑';
+        if (token === 'ArrowDown' || token === 'Down') return '↓';
+        return token;
+      })
+      .join('+');
+  }
+
+  function syncOpacitySliderVisual(pct) {
+    const clampedPct = Math.max(30, Math.min(100, Number.isFinite(pct) ? pct : 100));
+    const trackPct = Math.max(0, Math.min(100, Math.round(((clampedPct - 30) / 70) * 100)));
+    opacitySlider.style.setProperty('--slider-pct', `${trackPct}%`);
   }
 
   function buildAcceleratorFromEvent(e) {
@@ -428,14 +538,25 @@
     if (shortcutsBuilt) return;
     shortcutsBuilt = true;
     const frag = document.createDocumentFragment();
-    for (const [key, label] of SHORTCUT_LABELS) {
+    let prevGroup = null;
+    for (const [key, label, group] of SHORTCUT_LABELS) {
+      if (prevGroup && group !== prevGroup) {
+        const divider = document.createElement('div');
+        divider.className = 'shortcut-divider';
+        divider.setAttribute('role', 'separator');
+        frag.appendChild(divider);
+      }
+      prevGroup = group;
+
       const row = document.createElement('div');
       row.className = 'shortcut-row';
+      row.setAttribute('role', 'listitem');
 
       const nameSpan = document.createElement('span');
       nameSpan.textContent = label;
 
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'shortcut-key-btn';
       btn.addEventListener('click', () => {
         recordingKey = recordingKey === key ? null : key;
@@ -445,36 +566,48 @@
       row.appendChild(nameSpan);
       row.appendChild(btn);
       frag.appendChild(row);
-      shortcutButtons.set(key, btn);
+      shortcutButtons.set(key, { btn, label });
     }
     shortcutsList.appendChild(frag);
   }
 
   function renderSettingsDrawer() {
     const open = Boolean(currentSettings.settingsOpen);
-    settingsDrawer.classList.toggle('hidden', !open);
-    btnSettings.classList.toggle('active', open);
+    toggleClass(settingsDrawer, 'hidden', !open);
+    toggleClass(btnSettings, 'active', open);
     if (!open) return;
 
-    const pct = Math.round((currentSettings.opacity ?? 0.94) * 100);
-    opacitySlider.value = String(pct);
-    opacityValue.textContent = `${pct}%`;
+    const pct = Math.round((currentSettings.opacity ?? 1) * 100);
+    if (opacitySlider.value !== String(pct)) opacitySlider.value = String(pct);
+    setText(opacityValue, `${pct}%`);
+    syncOpacitySliderVisual(pct);
 
-    btnPin.classList.toggle('active', Boolean(currentSettings.pinAllDesktops));
-    btnPin.textContent = currentSettings.pinAllDesktops ? 'All Desk' : '1 Desk';
+    const isPinned = Boolean(currentSettings.pinAllDesktops);
+    toggleClass(btnPin, 'active', isPinned);
+    setAttr(btnPin, 'aria-checked', isPinned ? 'true' : 'false');
 
     ensureShortcutsBuilt();
     for (const [key] of SHORTCUT_LABELS) {
-      const btn = shortcutButtons.get(key);
-      if (!btn) continue;
+      const entry = shortcutButtons.get(key);
+      if (!entry) continue;
+      const { btn, label } = entry;
       const isRec = recordingKey === key;
-      btn.classList.toggle('recording', isRec);
-      const nextText = isRec
-        ? 'Tekan tombol…'
-        : formatAcceleratorForDisplay(currentSettings.shortcuts[key]);
-      if (btn.textContent !== nextText) {
-        btn.textContent = nextText;
-      }
+      toggleClass(btn, 'recording', isRec);
+      const displayAccel = formatAcceleratorForDisplay(currentSettings.shortcuts[key]);
+      const nextText = isRec ? 'Press keys…' : displayAccel;
+      setText(btn, nextText);
+      setAttr(
+        btn,
+        'title',
+        isRec ? 'Press desired keys or Esc to cancel' : 'Click to change shortcut'
+      );
+      setAttr(
+        btn,
+        'aria-label',
+        isRec
+          ? `Recording shortcut for ${label}, press keys or Escape to cancel`
+          : `${label} shortcut: ${displayAccel}, click to change`
+      );
     }
   }
 
@@ -502,21 +635,33 @@
   }
 
   function render() {
-    const showStage =
-      currentSettings.showVideo &&
-      currentState.inCall &&
-      (currentState.visibleVideoCount || 0) > 0;
+    const showStage = isVideoModeActive();
 
-    shell.classList.toggle('has-video', showStage);
+    toggleClass(shell, 'has-video', showStage);
+    toggleClass(shell, 'in-call', Boolean(currentState.inCall));
 
     // Real peer / channel name (never "Direct Messages" or "Stream 1/2")
-    const peerLabel = cleanName(currentVideoMeta.label) || cleanName(currentState.channelName);
-    channelNameEl.textContent = currentState.inCall
-      ? peerLabel || 'Discord Call'
-      : 'Not in call';
-
-    videoUserLabel.textContent = peerLabel;
-    videoUserLabel.classList.toggle('hidden', !peerLabel);
+    const activeStreamMeta =
+      Array.isArray(currentVideoMeta.streams) && Number.isInteger(currentVideoMeta.index)
+        ? currentVideoMeta.streams[currentVideoMeta.index]
+        : null;
+    const isOwnVideo = Boolean(
+      activeStreamMeta && activeStreamMeta.isOwn !== undefined
+        ? activeStreamMeta.isOwn
+        : currentVideoMeta.isOwn
+    );
+    const channelLabel = cleanName(currentState.channelName);
+    const streamLabel = cleanName(
+      (activeStreamMeta && activeStreamMeta.label) || currentVideoMeta.label
+    );
+    if (!showStage) {
+      const audioLabel = channelLabel || (isOwnVideo ? '' : streamLabel);
+      setText(channelNameEl, currentState.inCall ? audioLabel || 'Discord Call' : 'Not in call');
+    } else {
+      const videoLabel = isOwnVideo ? streamLabel || 'You' : streamLabel || channelLabel;
+      setText(videoUserLabel, videoLabel);
+      toggleClass(videoUserLabel, 'hidden', !videoLabel);
+    }
 
     // Single connection indicator (OUR OWN ping only)
     const myLevel = currentState.myPingLevel || 'unknown';
@@ -527,48 +672,53 @@
         ? 'My Ping: Connected (reading…)'
         : 'My Ping: --';
 
-    audioMyPingWrap.className = `wifi-badge audio-ping-badge ${myLevel}`;
-    audioMyPingWrap.setAttribute('data-tooltip', myPingText);
-    audioMyPingWrap.setAttribute('aria-label', myPingText);
-
-    videoMyPingWrap.className = `wifi-badge video-ping-badge ${myLevel}`;
-    videoMyPingWrap.setAttribute('data-tooltip', myPingText);
-    videoMyPingWrap.setAttribute('aria-label', myPingText);
+    if (showStage) {
+      setClassName(videoMyPingWrap, `wifi-badge video-ping-badge ${myLevel}`);
+      setAttr(videoMyPingWrap, 'data-tooltip', myPingText);
+      setAttr(videoMyPingWrap, 'aria-label', myPingText);
+    } else {
+      setClassName(audioMyPingWrap, `wifi-badge audio-ping-badge ${myLevel}`);
+      setAttr(audioMyPingWrap, 'data-tooltip', myPingText);
+      setAttr(audioMyPingWrap, 'aria-label', myPingText);
+    }
 
     // Video Stage & instant per-slot view switch (>1 remote video only)
-    videoStage.classList.toggle('hidden', !showStage);
+    toggleClass(videoStage, 'hidden', !showStage);
     if (showStage) {
       syncVideoSlots();
+      const count = currentVideoMeta.count || currentState.visibleVideoCount || 0;
+      toggleClass(btnPrevVideo, 'hidden', count <= 1);
+      toggleClass(btnNextVideo, 'hidden', count <= 1);
     }
-    const count = currentVideoMeta.count || currentState.visibleVideoCount || 0;
-    btnPrevVideo.classList.toggle('hidden', count <= 1);
-    btnNextVideo.classList.toggle('hidden', count <= 1);
 
     // Main controls (Mute, Deafen, More ⋮, Leave)
-    btnMute.classList.toggle('is-off', Boolean(currentState.muted));
-    btnMute.classList.toggle('active-danger', Boolean(currentState.muted));
+    toggleClass(btnMute, 'is-off', Boolean(currentState.muted));
+    toggleClass(btnMute, 'active-danger', Boolean(currentState.muted));
 
-    btnDeafen.classList.toggle('is-off', Boolean(currentState.deafened));
-    btnDeafen.classList.toggle('active-danger', Boolean(currentState.deafened));
+    toggleClass(btnDeafen, 'is-off', Boolean(currentState.deafened));
+    toggleClass(btnDeafen, 'active-danger', Boolean(currentState.deafened));
 
     const moreOpen = Boolean(currentSettings.moreOpen);
-    moreDrawer.classList.toggle('hidden', !moreOpen);
-    btnMore.classList.toggle('open', moreOpen);
+    toggleClass(moreDrawer, 'hidden', !moreOpen);
+    toggleClass(btnMore, 'open', moreOpen);
     const hasActiveMedia = Boolean(currentState.cameraOn || currentState.screenSharing);
-    moreActiveDot.classList.toggle('hidden', !hasActiveMedia);
+    toggleClass(moreActiveDot, 'hidden', !hasActiveMedia);
 
     // Media dropdown buttons (Camera, Share Screen, Video Panel)
-    const camOff = !currentState.cameraOn;
-    btnCamera.classList.toggle('is-off', camOff);
-    btnCamera.classList.toggle('active-good', Boolean(currentState.cameraOn));
+    if (moreOpen) {
+      const camOff = !currentState.cameraOn;
+      toggleClass(btnCamera, 'is-off', camOff);
+      toggleClass(btnCamera, 'active-good', Boolean(currentState.cameraOn));
 
-    btnScreenShare.classList.toggle('active-good', Boolean(currentState.screenSharing));
+      toggleClass(btnScreenShare, 'active-good', Boolean(currentState.screenSharing));
 
-    const videoHidden = !currentSettings.showVideo;
-    btnVideoPanel.classList.toggle('is-off', videoHidden);
-    btnVideoPanel.classList.toggle('active-danger', videoHidden);
+      const videoHidden = !currentSettings.showVideo;
+      toggleClass(btnVideoPanel, 'is-off', videoHidden);
+      toggleClass(btnVideoPanel, 'active-danger', videoHidden);
+    }
 
     renderSettingsDrawer();
+    scheduleDrawerHeightSync();
     syncTimerLifecycle();
   }
 
@@ -605,10 +755,34 @@
     window.miniplayerAPI.setPinAllDesktops(!currentSettings.pinAllDesktops)
   );
 
+  function flushOpacityIpc() {
+    opacityRafId = null;
+    if (pendingOpacity === null) return;
+    const val = pendingOpacity;
+    pendingOpacity = null;
+    window.miniplayerAPI.setOpacity(val);
+  }
+
   opacitySlider.addEventListener('input', () => {
     const pct = Number(opacitySlider.value);
-    opacityValue.textContent = `${pct}%`;
-    window.miniplayerAPI.setOpacity(pct / 100);
+    const nextOpacity = pct / 100;
+    currentSettings.opacity = nextOpacity;
+    setText(opacityValue, `${pct}%`);
+    syncOpacitySliderVisual(pct);
+    pendingOpacity = nextOpacity;
+    if (opacityRafId === null) {
+      opacityRafId = requestAnimationFrame(flushOpacityIpc);
+    }
+  });
+
+  opacitySlider.addEventListener('change', () => {
+    if (opacityRafId !== null) {
+      cancelAnimationFrame(opacityRafId);
+      opacityRafId = null;
+    }
+    if (pendingOpacity !== null) {
+      flushOpacityIpc();
+    }
   });
 
   window.miniplayerAPI.onState((payload) => {

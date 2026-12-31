@@ -1,6 +1,6 @@
-# Discord Call Miniplayer v2.4.0
+# Discord Call Miniplayer v2.5.0
 
-Rilis **v2.4.0** menghadirkan **Pure Compact Mode**, **dropdown media titik tiga vertikal (`⋮`)**, **Hot-Reload Update tanpa restart Discord**, desain **video-first ultra-bersih**, perbaikan nama user DM asli, perbaikan bug Share Screen sendiri, instant CSS ping tooltip, pengerasan keamanan & optimasi performa menyeluruh, serta dokumentasi `README.md` & video demo baru tanpa teks overlay.
+Rilis **v2.5.0** membawa **redesign UI panel Settings bergaya Discord Desktop**, **prioritas Nickname & atribusi kamera sendiri**, **audio-only crossfade rotator**, **perbaikan bug drag DPI scaling & global shortcut scoping**, serta **optimasi performa besar-besaran** (0 DOM scan saat idle, single-active WebRTC sender, dan compiled native C# helper Virtual Desktop).
 
 ## Instalasi / Update (1 Baris di PowerShell)
 
@@ -8,15 +8,13 @@ Rilis **v2.4.0** menghadirkan **Pure Compact Mode**, **dropdown media titik tiga
 irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/install.ps1 | iex
 ```
 
-Untuk instalasi lokal / developer:
+Untuk instalasi lokal / developer (jika sudah ≥ v2.4.0, aktif instan tanpa restart Discord):
 
 ```powershell
 git pull; npm run reload
 ```
 
-Atau unduh arsip **`discord-call-miniplayer-v2.4.0.zip`** pada aset rilis di bawah, ekstrak, lalu jalankan `npm run inject`.
-
-> **Catatan migrasi dari ≤ v2.3.1:** Diperlukan 1× restart penuh Discord terakhir agar supervisor hot-reload aktif. Setelah itu, seluruh update ekstensi berikutnya otomatis aktif dalam ~1 detik tanpa memutus panggilan.
+Atau unduh arsip **`discord-call-miniplayer-v2.5.0.zip`** pada aset rilis di bawah, ekstrak, lalu jalankan `npm run inject`.
 
 ## Uninstall (Penghapusan)
 
@@ -24,10 +22,9 @@ Atau unduh arsip **`discord-call-miniplayer-v2.4.0.zip`** pada aset rilis di baw
 irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/uninstall.ps1 | iex
 ```
 
-## What's New in v2.4.0
+## What's New in v2.5.0
 
-- **Pure Compact Mode & Top Bar Lebih Besar** — Menghapus toggle Compact/Expanded (`264×214` video, `292×78` audio-only); tombol top bar **`[⚙ Setting]` · `[↗ Buka Discord]` · `[✕ Close]`** (`22×22px`) sejajar `⋯`.
-- **Dropdown Media `⋮` & Unified Settings `⚙`** — 4 tombol utama (`Mute`, `Deafen`, `⋮`, `Leave`) dengan Camera/Share Screen/Video Panel di dalam dropdown `⋮`; Opacity, All Desk, dan 8 Global Shortcuts di dalam dropdown `⚙`.
-- **Video-First Ultra-Bersih** — Nama user DM asli (bukan `"Direct Messages"` / `"Stream 1/2"`) muncul di pojok kiri atas video saat hover; pill **`[📶 08:23]`** di pojok kanan bawah video dibuat ultra-transparan namun tetap tajam terbaca (`My Ping: XX ms` saat hover).
-- **100% Fokus Video Lawan & Hot-Reload** — Kamera & Share Screen lokal otomatis dikecualikan dengan stream pinning, dan supervisor hot-reload menerapkan update otomatis tanpa restart Discord.
-- **README, Badges & Demo Baru** — Badge lengkap (*Release*, *Downloads*, *Stars*, *CI*, *License*, *Windows*, *Zero Dependencies*), panduan lengkap Instalasi/Update/Delete, demo sinematik `ui-video-showcase` tanpa teks overlay, dan lampiran arsip `.zip` rilis.
+- **Redesign UI Panel Settings (`⚙`) & Audio Mode** — Kartu pengaturan dua baris dengan custom thin slider **Opacity** (`100%` default solid), toggle switch **All Desktops** (`#23a55a`), daftar shortcut terkelompok dengan keycap `#111214` bebas tabrakan resize grip, fokus keyboard `:focus-visible`, dan `prefers-reduced-motion`; mode audio menampilkan crossfade `[📶 08:23]` ⇄ nama di kiri atas dengan palet tombol asli Discord.
+- **Ukuran Awal Tercompact (`220×184` / `220×78`) & Atribusi Nama Akurat** — Memprioritaskan **Nickname** teman/server (`RelationshipStore`/`GuildMemberStore`) dan menampilkan username Anda sendiri ketika melihat kamera sendiri.
+- **Bugfix Kritis (`BUG-01..05`)** — Menghilangkan pembesaran window saat drag pada Windows Fractional DPI (`125%`/`150%`), membatasi 7 call shortcut hanya aktif saat berada di dalam call, menjaga cleanup track async & stabilitas hot-reload.
+- **Lonjakan Performa (`PERF-01..05`)** — Idle fast-path berbasis Flux store (0 `querySelectorAll`), single-active WebRTC sender (`active: false` standby + adaptif 30/60 fps), dynamic `backgroundThrottling`, `15s` lazy destroy saat tersembunyi manual, dan helper C# terkompilasi `pin-helper-<hash>.exe`.

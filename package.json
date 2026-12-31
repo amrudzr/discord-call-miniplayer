@@ -1,6 +1,6 @@
 {
   "name": "discord-call-miniplayer",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Always-on-top, low-memory, hot-reloadable native WebRTC Call Miniplayer extension for Discord Desktop (Windows)",
   "private": true,
   "license": "MIT",

@@ -66,18 +66,18 @@ npm run status
 
 ## Fitur Utama
 
-- **Pure Compact Mode**: 1 mode tunggal yang ringkas (`264×214` video, `292×78` audio-only) dan tetap bisa di-resize `220–720px` lewat pojok kanan bawah `⌟` (klik 2× untuk reset).
-- **Top Bar Bersih**: Tombol drag titik tiga (`⋯`) di tengah atas sejajar dengan **`[⚙ Setting]` · `[↗ Buka Discord]` · `[✕ Close]`** (`22×22px`).
-- **4 Tombol Utama + Dropdown `⋮`**: **`[🎤 Mute]`**, **`[🎧 Deafen]`**, **`[⋮ More]`** (`Cam`, `Share`, `Video` dengan indikator titik hijau saat aktif), dan **`[📞 Leave]`**.
-- **Video-First Ultra-Bersih (100% Video Lawan)**:
-  - Kamera & Share Screen milik sendiri otomatis dikecualikan.
-  - **Nama user lawan asli** pada call DM 1-on-1 (muncul di pojok kiri atas video saat hover).
+- **Pure Compact Mode**: Ukuran awal paling ringkas (**`220×184`** video, **`220×78`** audio-only), opacity default **100% solid**, dan tetap bisa di-resize `220–720px` lewat pojok kanan bawah `⌟` (klik 2× untuk reset).
+- **Top Bar Bersih & Audio Rotator**: Tombol drag titik tiga (`⋯`) di tengah atas sejajar dengan **`[⚙ Setting]` · `[↗ Buka Discord]` · `[✕ Close]`** (`22×22px`); di mode audio-only, indikator ping + durasi **`[📶 08:23]`** dan nama user/channel bergantian halus (*crossfade*) di pojok kiri atas tanpa badge pembungkus.
+- **4 Tombol Utama + Dropdown `⋮`**: **`[🎤 Mute]`**, **`[🎧 Deafen]`**, **`[⋮ More]`** (`Cam`, `Share`, `Video`) dan **`[📞 Leave]`** memakai palet warna asli Discord (merah transparan saat muted/deafened).
+- **Identitas Video & Nickname Akurat**:
+  - Memprioritaskan **Nickname** teman/server (`RelationshipStore` / `GuildMemberStore`), lalu display name/username.
+  - Menampilkan **username Anda sendiri** saat berpindah ke kamera sendiri dan nama lawan pada stream lawan, sedangkan Share Screen lokal otomatis dikecualikan.
   - **Pill ping & timer (`[📶 08:23]`) ultra-transparan** di pojok kanan bawah video dengan tooltip CSS instan `My Ping: XX ms`.
-  - Chevron **`‹` / `›`** muncul saat hover jika ada `>1` video lawan, lengkap dengan stream pinning.
+  - Chevron **`‹` / `›`** muncul saat hover jika ada `>1` stream video.
 - **Hot-Reload Tanpa Restart Discord**: Mulai **v2.4.0**, update ekstensi berikutnya otomatis aktif dalam ~1 detik tanpa memutus panggilan.
-- **Always-on-Top & All Windows Virtual Desktops**: Menggunakan helper COM native (`IVirtualDesktopPinnedApps`) agar tetap ikut berpindah saat menekan `Win + Ctrl + Left/Right`.
-- **Unified Settings & Shortcuts Drawer (`⚙`)**: Slider **Opacity** (`30%–100%`), toggle **All Desk**, dan **8 Custom Global Shortcuts**.
-- **Aman & Hemat Resource**: `sandbox: true`, strict CSP, IPC sender guard, token-guarded bridge, atomic async config, adaptive polling (`650ms` / `2000ms`), dan lazy window destroy (`~0 MB` idle RAM).
+- **Always-on-Top & All Windows Virtual Desktops**: Menggunakan helper COM native compiled C# (`pin-helper-<hash>.exe`) dengan `IVirtualDesktopPinnedApps` agar tetap ikut berpindah saat menekan `Win + Ctrl + Left/Right`.
+- **Settings & Shortcuts Drawer (`⚙`) Bergaya Discord**: Kartu pengaturan dengan slider **Opacity** (`30%–100%`) custom, toggle switch **All Desktops**, dan **8 Custom Global Shortcuts** terkelompok (7 shortcut call hanya aktif selama sedang di dalam call; `Ctrl+Shift+M` aktif sepanjang waktu).
+- **Aman & Hemat Resource**: `sandbox: true`, strict CSP, IPC sender guard, token-guarded bridge, O(1) idle fast-path Flux store, single-active WebRTC encoder (`active: false` standby), adaptive 30/60 fps, dynamic `backgroundThrottling`, lazy window destroy (`3s` idle / `15s` hidden), serta perbaikan drag Windows DPI scaling (`setBounds`).
 
 ---
 

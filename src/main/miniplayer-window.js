@@ -18,21 +18,27 @@ const {
   loadConfig,
   saveConfigSnapshot,
   saveConfigAsync,
+  sanitizeConfigSetting,
 } = require('./config');
 const { isValidAccelerator, IPC_CHANNELS } = require('../shared/ipc-contract');
 const { setWindowPinnedAllDesktops } = require('./win-desktop-pin');
 
 const IDLE_DESTROY_DELAY_MS = 3000;
+const MANUAL_HIDE_DESTROY_DELAY_MS = 15000;
 
 class MiniplayerWindowController {
   constructor(callbacks = {}) {
     this.onShortcutsChanged = callbacks.onShortcutsChanged || (() => {});
     this.onVideoVisibilityChanged = callbacks.onVideoVisibilityChanged || (() => {});
+    this.onVideoTargetChanged = callbacks.onVideoTargetChanged || (() => {});
     this.onClosed = callbacks.onClosed || (() => {});
     this.reloadSeq = Number.isInteger(callbacks.reloadSeq) ? callbacks.reloadSeq : 1;
 
     this.win = null;
     this.config = loadConfig();
+    // Always launch in the smallest compact dimensions; user can resize during the session
+    this.config.customWidth = null;
+    this.config.customVideoHeight = null;
     this.lastCallState = {
       inCall: false,
       channelName: 'Discord Call',
@@ -53,6 +59,7 @@ class MiniplayerWindowController {
       index: 0,
       count: 0,
       label: '',
+      isOwn: false,
       mirrored: false,
       streams: [],
     };
@@ -60,17 +67,62 @@ class MiniplayerWindowController {
     this.pendingVideoSwitch = false;
     this.settingsOpen = false;
     this.moreOpen = false;
+    this.measuredExtraHeight = null;
     this.rendererReady = false;
     this.pinnedOnce = false;
     this.manuallyHidden = false;
     this.saveTimer = null;
     this.saveDirty = false;
+    this.stateDirty = false;
+    this.appliedBgThrottling = true;
     this.destroyTimer = null;
     this.dragTimer = null;
     this.dragOrigin = null;
     this.resizeTimer = null;
     this.resizeOrigin = null;
     this.appliedSize = null;
+    this._onDisplayChanged = () => this.ensureWindowOnScreen();
+    this._screenListenersAttached = false;
+  }
+
+  attachScreenListeners() {
+    if (this._screenListenersAttached) return;
+    if (!screen || typeof screen.on !== 'function') return;
+    screen.on('display-removed', this._onDisplayChanged);
+    screen.on('display-metrics-changed', this._onDisplayChanged);
+    this._screenListenersAttached = true;
+  }
+
+  detachScreenListeners() {
+    if (!this._screenListenersAttached) return;
+    if (screen && typeof screen.removeListener === 'function') {
+      screen.removeListener('display-removed', this._onDisplayChanged);
+      screen.removeListener('display-metrics-changed', this._onDisplayChanged);
+    }
+    this._screenListenersAttached = false;
+  }
+
+  ensureWindowOnScreen() {
+    if (!this.win || this.win.isDestroyed()) return;
+    const bounds = this.win.getBounds();
+    const locked = this.appliedSize || this.getSizeForCurrentState();
+    const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+    if (isRectVisibleOnDisplays({ x: bounds.x, y: bounds.y, width: locked.width, height: locked.height }, workAreas)) {
+      return;
+    }
+    const pos = computeDefaultPosition(
+      locked.width,
+      locked.height,
+      screen.getPrimaryDisplay().workArea
+    );
+    this.lockWindowSize(locked.width, locked.height);
+    this.win.setBounds({
+      x: pos.x,
+      y: pos.y,
+      width: locked.width,
+      height: locked.height,
+    });
+    this.scheduleSave({ x: pos.x, y: pos.y });
   }
 
   isSenderMiniplayer(webContents) {
@@ -97,7 +149,20 @@ class MiniplayerWindowController {
       customVideoHeight: this.config.customVideoHeight,
       settingsOpen: this.settingsOpen,
       moreOpen: this.moreOpen,
+      measuredExtraHeight: this.measuredExtraHeight,
     });
+  }
+
+  syncBackgroundThrottling() {
+    if (!this.win || this.win.isDestroyed()) return;
+    const shouldThrottle = !(this.isVisible() && this.shouldShowVideoStage());
+    if (this.appliedBgThrottling === shouldThrottle) return;
+    this.appliedBgThrottling = shouldThrottle;
+    try {
+      this.win.webContents.setBackgroundThrottling(shouldThrottle);
+    } catch {
+      // ignore
+    }
   }
 
   lockWindowSize(width, height) {
@@ -121,6 +186,9 @@ class MiniplayerWindowController {
     this.lockWindowSize(size.width, size.height);
     this.win.setBounds({ x, y, width: size.width, height: size.height });
     this.appliedSize = { width: size.width, height: size.height };
+    if (this.shouldShowVideoStage()) {
+      this.onVideoTargetChanged();
+    }
   }
 
   scheduleSave(partial) {
@@ -154,6 +222,18 @@ class MiniplayerWindowController {
         this.win.destroy();
       }
     }, IDLE_DESTROY_DELAY_MS);
+  }
+
+  scheduleManualHideDestroy() {
+    this.cancelIdleDestroy();
+    this.destroyTimer = setTimeout(() => {
+      this.destroyTimer = null;
+      if ((!this.isVisible() || this.manuallyHidden) && this.win && !this.win.isDestroyed()) {
+        this.stopDrag();
+        this.stopResize();
+        this.win.destroy();
+      }
+    }, MANUAL_HIDE_DESTROY_DELAY_MS);
   }
 
   createWindow() {
@@ -197,10 +277,12 @@ class MiniplayerWindowController {
         sandbox: true,
         spellcheck: false,
         enableWebSQL: false,
-        backgroundThrottling: false,
+        backgroundThrottling: true,
       },
     });
     this.appliedSize = { width: size.width, height: size.height };
+    this.appliedBgThrottling = true;
+    this.attachScreenListeners();
 
     const wc = this.win.webContents;
     wc.on('will-navigate', (event) => {
@@ -227,7 +309,8 @@ class MiniplayerWindowController {
     });
 
     wc.on('did-finish-load', () => {
-      this.pushRenderState();
+      this.pushRenderState({ force: true });
+      this.syncBackgroundThrottling();
       if (this.rendererReady) {
         this.onVideoVisibilityChanged();
       }
@@ -247,6 +330,7 @@ class MiniplayerWindowController {
           }
         }, 300);
       }
+      this.syncBackgroundThrottling();
       if (this.rendererReady) {
         this.onVideoVisibilityChanged();
       }
@@ -255,18 +339,23 @@ class MiniplayerWindowController {
     this.win.on('hide', () => {
       this.stopDrag();
       this.stopResize();
+      this.syncBackgroundThrottling();
       this.onVideoVisibilityChanged();
     });
 
     this.win.on('closed', () => {
       this.stopDrag();
       this.stopResize();
+      this.detachScreenListeners();
       this.win = null;
       this.appliedSize = null;
+      this.appliedBgThrottling = true;
+      this.stateDirty = true;
       this.rendererReady = false;
       this.pinnedOnce = false;
       this.settingsOpen = false;
       this.moreOpen = false;
+      this.measuredExtraHeight = null;
       this.onClosed();
     });
 
@@ -309,6 +398,7 @@ class MiniplayerWindowController {
       this.dragOrigin.lastX = targetX;
       this.dragOrigin.lastY = targetY;
 
+      // Always pass explicit locked width/height to avoid Electron setPosition() fractional-DPI inflation
       this.win.setBounds({
         x: targetX,
         y: targetY,
@@ -343,6 +433,7 @@ class MiniplayerWindowController {
       startHeight: startSize.height,
       settingsOpen: this.settingsOpen,
       moreOpen: this.moreOpen,
+      measuredExtraHeight: this.measuredExtraHeight,
     });
 
     this.win.setMinimumSize(bounds.minWidth, bounds.minHeight);
@@ -409,9 +500,13 @@ class MiniplayerWindowController {
           windowHeight: lastHeight,
           settingsOpen: this.settingsOpen,
           moreOpen: this.moreOpen,
+          measuredExtraHeight: this.measuredExtraHeight,
         });
       }
       this.scheduleSave(patch);
+      if (hasVideo) {
+        this.onVideoTargetChanged();
+      }
     }
     this.resizeOrigin = null;
   }
@@ -439,8 +534,16 @@ class MiniplayerWindowController {
     };
   }
 
-  pushRenderState() {
-    if (!this.win || this.win.isDestroyed()) return;
+  pushRenderState({ force = false } = {}) {
+    if (!this.win || this.win.isDestroyed()) {
+      this.stateDirty = true;
+      return;
+    }
+    if (!force && !this.isVisible()) {
+      this.stateDirty = true;
+      return;
+    }
+    this.stateDirty = false;
     this.win.webContents.send(IPC_CHANNELS.STATE, this.getRenderPayload());
   }
 
@@ -473,6 +576,7 @@ class MiniplayerWindowController {
         this.show();
       }
       this.applyWindowSize();
+      this.syncBackgroundThrottling();
       this.pushRenderState();
       if (
         prevVisibleCount !== this.lastCallState.visibleVideoCount ||
@@ -492,12 +596,18 @@ class MiniplayerWindowController {
   }
 
   show() {
+    this.cancelIdleDestroy();
     const win = this.createWindow();
+    this.ensureWindowOnScreen();
     this.applyWindowSize();
-    if (!win.isVisible()) {
+    const wasVisible = win.isVisible();
+    if (!wasVisible) {
       win.showInactive();
     }
-    this.pushRenderState();
+    this.syncBackgroundThrottling();
+    if (!wasVisible || this.stateDirty) {
+      this.pushRenderState({ force: true });
+    }
   }
 
   hide() {
@@ -505,6 +615,10 @@ class MiniplayerWindowController {
     this.stopResize();
     if (this.win && !this.win.isDestroyed() && this.win.isVisible()) {
       this.win.hide();
+    }
+    this.syncBackgroundThrottling();
+    if (this.manuallyHidden && this.lastCallState.inCall && this.win && !this.win.isDestroyed()) {
+      this.scheduleManualHideDestroy();
     }
   }
 
@@ -522,21 +636,56 @@ class MiniplayerWindowController {
     }
   }
 
-  setOpacity(value) {
+  setOpacity(value, { pushState = false } = {}) {
     const opacity = clampOpacity(value);
     this.scheduleSave({ opacity });
     if (this.win && !this.win.isDestroyed()) {
       this.win.setOpacity(opacity);
     }
-    this.pushRenderState();
+    if (pushState) {
+      this.pushRenderState();
+    }
   }
 
   setShowVideo(enabled) {
     const showVideo = Boolean(enabled);
     this.scheduleSave({ showVideo });
     this.applyWindowSize();
+    this.syncBackgroundThrottling();
     this.pushRenderState();
     this.onVideoVisibilityChanged();
+  }
+
+  setMeasuredExtraHeight(extraHeight) {
+    if (!this.settingsOpen && !this.moreOpen) return;
+    if (!Number.isFinite(extraHeight) || extraHeight < 0) return;
+    const clamped = Math.min(480, Math.round(extraHeight));
+    if (this.measuredExtraHeight === clamped) return;
+    this.measuredExtraHeight = clamped;
+    this.applyWindowSize();
+  }
+
+  updateConfigSetting(key, value) {
+    const check = sanitizeConfigSetting(key, value);
+    if (!check.ok) return false;
+    if (key === 'opacity') {
+      this.setOpacity(check.value, { pushState: true });
+      return true;
+    }
+    if (key === 'showVideo') {
+      this.setShowVideo(check.value);
+      return true;
+    }
+    if (key === 'pinAllDesktops') {
+      this.setPinAllDesktops(check.value);
+      return true;
+    }
+    this.scheduleSave({ [key]: check.value });
+    if (key === 'alwaysOnTop' && this.win && !this.win.isDestroyed()) {
+      this.win.setAlwaysOnTop(check.value, 'screen-saver');
+    }
+    this.pushRenderState();
+    return true;
   }
 
   switchVideo(delta = 1) {
@@ -555,6 +704,7 @@ class MiniplayerWindowController {
         ...this.videoMeta,
         index: nextIdx,
         label: targetMeta.label || '',
+        isOwn: Boolean(targetMeta.isOwn),
         mirrored: Boolean(targetMeta.mirrored),
       };
       this.pushRenderState();
@@ -574,6 +724,7 @@ class MiniplayerWindowController {
     if (this.settingsOpen) {
       this.moreOpen = false;
     }
+    this.measuredExtraHeight = null;
     this.applyWindowSize();
     this.pushRenderState();
   }
@@ -583,6 +734,7 @@ class MiniplayerWindowController {
     if (this.moreOpen) {
       this.settingsOpen = false;
     }
+    this.measuredExtraHeight = null;
     this.applyWindowSize();
     this.pushRenderState();
   }
@@ -624,6 +776,7 @@ class MiniplayerWindowController {
     this.cancelIdleDestroy();
     this.stopDrag();
     this.stopResize();
+    this.detachScreenListeners();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;

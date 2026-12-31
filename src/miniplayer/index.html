@@ -12,9 +12,23 @@
 </head>
 <body>
   <div id="shell" class="shell">
-    <!-- Pure Compact Top Bar: Spacer | Center 3-Dots | [Setting] [Focus] [Close] -->
+    <!-- Pure Compact Top Bar: [Ping+Timer ⇄ Name] | Center 3-Dots | [Setting] [Focus] [Close] -->
     <div class="top-drag-bar">
-      <div class="top-bar-spacer" aria-hidden="true"></div>
+      <div class="top-bar-left">
+        <div class="audio-top-rotator">
+          <div class="status-pill audio-status-pill rotator-item rotator-ping">
+            <div id="audioMyPingWrap" class="wifi-badge audio-ping-badge unknown" data-tooltip="My Ping: --" aria-label="My Ping">
+              <svg viewBox="0 0 24 24" class="wifi-svg" aria-hidden="true">
+                <path class="w3" d="M2 8.82a15 15 0 0 1 20 0l-1.9 2.02a12.3 12.3 0 0 0-16.2 0L2 8.82z"/>
+                <path class="w2" d="M5.64 12.66a10 10 0 0 1 12.72 0l-1.91 2.04a7.3 7.3 0 0 0-8.9 0l-1.91-2.04z"/>
+                <path class="w1" d="M9.3 16.52a5 5 0 0 1 5.4 0L12 19.4l-2.7-2.88z"/>
+              </svg>
+            </div>
+            <span id="audioTimer" class="timer">00:00</span>
+          </div>
+          <div id="channelName" class="channel-name rotator-item rotator-name">Not in call</div>
+        </div>
+      </div>
 
       <button id="btnDragHandle" class="drag-handle-btn" title="Tahan &amp; geser untuk memindahkan miniplayer" aria-label="Geser window">
         <svg viewBox="0 0 24 8" aria-hidden="true">
@@ -40,21 +54,6 @@
             <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
           </svg>
         </button>
-      </div>
-    </div>
-
-    <!-- Audio-Only Status Row (hidden whenever video stage is active) -->
-    <div class="audio-status-row">
-      <div id="channelName" class="channel-name">Not in call</div>
-      <div class="status-pill audio-status-pill">
-        <div id="audioMyPingWrap" class="wifi-badge audio-ping-badge unknown" data-tooltip="My Ping: --" aria-label="My Ping">
-          <svg viewBox="0 0 24 24" class="wifi-svg" aria-hidden="true">
-            <path class="w3" d="M2 8.82a15 15 0 0 1 20 0l-1.9 2.02a12.3 12.3 0 0 0-16.2 0L2 8.82z"/>
-            <path class="w2" d="M5.64 12.66a10 10 0 0 1 12.72 0l-1.91 2.04a7.3 7.3 0 0 0-8.9 0l-1.91-2.04z"/>
-            <path class="w1" d="M9.3 16.52a5 5 0 0 1 5.4 0L12 19.4l-2.7-2.88z"/>
-          </svg>
-        </div>
-        <span id="audioTimer" class="timer">00:00</span>
       </div>
     </div>
 
@@ -151,23 +150,51 @@
 
     <!-- Unified Settings + Global Shortcuts Drawer -->
     <div id="settingsDrawer" class="settings-drawer hidden">
-      <div class="settings-top-row">
-        <div class="opacity-control">
-          <span class="setting-label">Opacity</span>
-          <input id="opacitySlider" type="range" min="30" max="100" step="1" value="94" />
-          <span id="opacityValue" class="opacity-val">94%</span>
+      <div class="settings-card">
+        <div class="setting-row">
+          <label class="setting-label" for="opacitySlider">Opacity</label>
+          <div class="opacity-control">
+            <input
+              id="opacitySlider"
+              type="range"
+              min="30"
+              max="100"
+              step="1"
+              value="100"
+              aria-label="Miniplayer opacity"
+            />
+            <span id="opacityValue" class="opacity-val">100%</span>
+          </div>
         </div>
-        <button id="btnPin" class="pill-btn active" title="Tampil di semua Virtual Desktop">
-          All Desk
-        </button>
+        <div class="setting-row">
+          <label id="pinLabel" class="setting-label" for="btnPin">All Desktops</label>
+          <button
+            id="btnPin"
+            type="button"
+            class="switch-btn active"
+            role="switch"
+            aria-checked="true"
+            aria-labelledby="pinLabel"
+            title="Show miniplayer on all Windows Virtual Desktops"
+          >
+            <span class="switch-thumb" aria-hidden="true"></span>
+          </button>
+        </div>
       </div>
 
       <div class="shortcuts-section">
         <div class="drawer-header">
-          <span>Global Shortcuts (klik untuk ubah)</span>
-          <button id="btnResetShortcuts" class="reset-btn">Reset</button>
+          <span class="drawer-title">Shortcuts</span>
+          <button
+            id="btnResetShortcuts"
+            type="button"
+            class="reset-btn"
+            title="Reset all shortcuts to defaults"
+          >
+            Reset
+          </button>
         </div>
-        <div id="shortcutsList" class="shortcuts-list"></div>
+        <div id="shortcutsList" class="shortcuts-list" role="list"></div>
       </div>
     </div>
 

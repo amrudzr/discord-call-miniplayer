@@ -19,7 +19,16 @@ contextBridge.exposeInMainWorld('miniplayerAPI', {
     ipcRenderer.send('miniplayer:update-shortcut', { key, accelerator }),
   resetShortcuts: () => ipcRenderer.send('miniplayer:reset-shortcuts'),
   setPinAllDesktops: (enabled) => ipcRenderer.send('miniplayer:set-pin-all-desktops', enabled),
+  syncContentHeight: (extraHeight) => ipcRenderer.send('miniplayer:sync-content-height', extraHeight),
+  updateSetting: (key, value) => ipcRenderer.send('miniplayer:update-setting', { key, value }),
+  queryFeature: (name) => ipcRenderer.send('miniplayer:query-feature', { name }),
   requestState: () => ipcRenderer.send('miniplayer:request-state'),
+
+  onFeatureResult: (callback) => {
+    const handler = (_e, payload) => callback(payload);
+    ipcRenderer.on('miniplayer:feature-result', handler);
+    return () => ipcRenderer.removeListener('miniplayer:feature-result', handler);
+  },
 
   // WebRTC one-time signaling
   sendWebRTCAnswer: (answer) => ipcRenderer.send('webrtc:answer', answer),

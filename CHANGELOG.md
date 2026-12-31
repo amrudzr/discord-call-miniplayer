@@ -3,6 +3,32 @@
 All notable changes to **Discord Call Miniplayer** are documented in this file.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) dan [Semantic Versioning](https://semver.org/).
 
+## [2.5.0] - 2026-12-31
+
+### Added
+- **Prioritas Nickname & Atribusi Kamera Sendiri**:
+  - Membaca `RelationshipStore.getNickname()` dan `GuildMemberStore.getNick()` serta React Fiber `participant` pada DOM `tile_` agar nama teman/server selalu memprioritaskan **Nickname**, sebelum fallback ke display name/username.
+  - Kamera sendiri kini tersedia di switcher setelah stream lawan dan selalu menampilkan display name/username Anda sendiri (`isOwn: true`), sementara Share Screen lokal tetap dikecualikan.
+- **Audio-Only Top-Left Rotator & Discord Color Fidelity**: Menambahkan crossfade otomatis antara indikator `[📶 08:23]` (tanpa badge pembungkus) dan nama user/channel di pojok kiri atas saat mode audio-only, serta menyelaraskan warna tombol aktif/inaktif/translucent danger agar persis seperti Discord Desktop.
+- **Auto-Fit Drawer (`ARCH-01`) & Schema Validation (`ARCH-02`)**: Menambahkan `ResizeObserver` (`SYNC_CONTENT_HEIGHT`) agar tinggi window menyesuaikan otomatis saat drawer Settings/More dibuka, serta endpoint `UPDATE_SETTING` / `QUERY_FEATURE` (`videoStats`).
+- **Benchmark & Suite Pengujian Baru**: Menambahkan `scripts/benchmark.js` dan `tests/bugfixes-and-performance.test.js` (total **33 unit test**).
+
+### Changed
+- **Redesign Panel Settings & Shortcuts (`⚙`)**:
+  - Memisahkan `Opacity` (custom thin slider `4px` dengan track fill presisi) dan `All Desktops` (toggle switch hijau `#23a55a` native Discord) ke dalam kartu pengaturan `.settings-card`.
+  - Mengelompokkan daftar shortcut **Call** dan **Miniplayer** dengan divider, row hover, recessed `#111214` keycap rata kanan, simbol panah ringkas (`Ctrl+Alt+→`), teks seragam Bahasa Inggris, ruang aman bawah (`padding-bottom: 13px`) bebas tabrakan `.resize-handle`, serta dukungan aksesibilitas `:focus-visible` dan `@media (prefers-reduced-motion: reduce)`.
+- **Ukuran Launch Tercompact & Opacity 100%**: Menjadikan `220×184` (video) dan `220×78` (audio-only) sebagai ukuran awal default setiap peluncuran dengan `DEFAULT_CONFIG.opacity = 1`.
+- **Dynamic In-Call Shortcut Scoping (`BUG-03`)**: 7 shortcut call (`Ctrl+Alt+M/D/V/G/H/Right/L`) kini hanya didaftarkan selama berada di dalam call, sedangkan `Ctrl+Shift+M` tetap aktif sepanjang waktu.
+
+### Fixed
+- **Bug Window Membesar Saat Drag pada Windows Fractional DPI (`BUG-04`)**: Mengganti `win.setPosition()` dengan `win.setBounds({ x, y, width, height })` berdimensi terkunci saat drag dan `display-removed` / `display-metrics-changed`, plus cleanup `lostpointercapture`.
+- **Lifecycle, Async Leak & Hot-Reload Reliability (`BUG-01`, `BUG-02`, `BUG-05`)**: Menambahkan self-healing `senderActive` saat track berhenti, cleanup `clonedTracks` ketika `startVideo` dibatalkan di tengah jalan, serta filter `mtimeMs` dan pelestarian `manuallyHidden`/`selectedVideoIndex` saat hot-reload.
+- **Misclassification Kamera Lawan**: Menghapus pengecekan `track.getSettings().deviceId` yang memicu false-positive pada stream remote di Electron dan menggunakan inspeksi outer `[class*="tile_"]` + Fiber participant.
+
+### Performance
+- **Single-Active WebRTC Sender (`PERF-01`, `PERF-02`)**: Stream non-aktif dijeda (`encodings[0].active = false` + `<video>.pause()`), bitrate adaptif `30 fps` / `60 fps` (hingga `10 Mbps`), guard `signalingInFlight`, dan `userGesture = false` pada read poll.
+- **O(1) Idle Fast-Path & Cache (`PERF-03`, `PERF-04`, `PERF-05`)**: Fast-path idle via Flux `SelectedChannelStore` / `MediaEngineStore` (0 query DOM), `WeakMap` cache untuk metadata video, adaptive polling 4-tier, dynamic `backgroundThrottling`, `15s` lazy destroy saat hidden manual, dirty-checked DOM mutations, rAF opacity throttle, dan compiled native C# helper `pin-helper-<hash>.exe` (~`7 ms` lookup).
+
 ## [2.4.0] - 2026-12-28
 
 ### Added

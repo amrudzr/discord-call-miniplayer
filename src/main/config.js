@@ -23,13 +23,29 @@ const DEFAULT_CONFIG = Object.freeze({
   y: null,
   customWidth: null,
   customVideoHeight: null,
-  opacity: 0.94,
+  opacity: 1,
   autoShowOnCall: true,
   pinAllDesktops: true,
   alwaysOnTop: true,
   showVideo: true,
   shortcuts: { ...DEFAULT_SHORTCUTS },
 });
+
+// Declarative schema for future feature settings (ARCH-02)
+const CONFIG_SCHEMA = Object.freeze({
+  opacity: (v) => clampOpacity(v),
+  autoShowOnCall: (v) => Boolean(v),
+  pinAllDesktops: (v) => Boolean(v),
+  alwaysOnTop: (v) => Boolean(v),
+  showVideo: (v) => Boolean(v),
+});
+
+function sanitizeConfigSetting(key, value) {
+  if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(CONFIG_SCHEMA, key)) {
+    return { ok: false, value: undefined };
+  }
+  return { ok: true, value: CONFIG_SCHEMA[key](value) };
+}
 
 const asyncWriteQueues = new Map();
 
@@ -210,6 +226,7 @@ module.exports = {
   SIZE_LIMITS,
   DEFAULT_SHORTCUTS,
   DEFAULT_CONFIG,
+  CONFIG_SCHEMA,
   getConfigDir,
   getConfigPath,
   getReloadTriggerPath,
@@ -218,6 +235,7 @@ module.exports = {
   clampCustomDimension,
   sanitizeShortcuts,
   sanitizeConfig,
+  sanitizeConfigSetting,
   loadConfig,
   saveConfig,
   saveConfigSnapshot,

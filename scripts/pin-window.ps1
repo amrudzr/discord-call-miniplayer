@@ -103,6 +103,29 @@ public static class VirtualDesktopPinHelper {
             SafeRelease(shell);
         }
     }
+    [STAThread]
+    public static int Main(string[] args) {
+        if (args == null || args.Length < 2) {
+            Console.WriteLine("ERROR:INVALID_ARGS");
+            return 0;
+        }
+        long hwndVal;
+        if (!Int64.TryParse(args[0], out hwndVal)) {
+            Console.WriteLine("ERROR:INVALID_HWND");
+            return 0;
+        }
+        string action = args[1];
+        if (action != "pin" && action != "unpin" && action != "status") {
+            Console.WriteLine("ERROR:INVALID_ACTION");
+            return 0;
+        }
+        try {
+            Console.WriteLine(Execute(hwndVal, action));
+        } catch (Exception ex) {
+            Console.WriteLine("ERROR:" + ex.Message);
+        }
+        return 0;
+    }
 }
 "@
 

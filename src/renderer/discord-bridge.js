@@ -1,7 +1,7 @@
 (function () {
   const BRIDGE_TOKEN = typeof __DMP_TOKEN__ === 'string' ? __DMP_TOKEN__ : '';
   const REPLACE_EXISTING = typeof __DMP_REPLACE__ === 'boolean' ? __DMP_REPLACE__ : false;
-  const BRIDGE_VERSION = 5;
+  const BRIDGE_VERSION = 6;
 
   // Clean up legacy v3 global functions if present
   const LEGACY_GLOBALS = [
@@ -39,12 +39,15 @@
   const SELECTORS = Object.freeze({
     buttons: 'button[aria-label], [role="button"][aria-label]',
     voicePanel: '[class*="wrapper_"], [class*="connection_"], section',
+    voicePanelScope:
+      '[class*="panels_"], [class*="connection_"], [class*="rtcConnectionStatus_"], section[aria-label]',
     channelLink: 'a[href*="/channels/"]',
     channelSubtext: '[class*="subtext_"], [class*="channel_"]',
     headerTitle:
       'main h1, [class*="title_"] h1, [class*="title_"] [class*="defaultColor_"], h1[class*="title_"]',
     videoTile: '[class*="tile_"], [class*="videoFrame_"], [class*="root_"]',
-    videoLabel: '[class*="overlayTitleText_"], [class*="overlayTitle_"], [class*="name_"]',
+    videoLabel:
+      '[class*="overlayTitleText_"], [class*="overlayTitle_"], [class*="participantName_"], [class*="name_"]',
     ignoredVideoContainers:
       '[role="dialog"], [class*="modal_"], [class*="picker_"], [class*="streamPreview_"], [class*="goLiveModal_"]',
     pingNodes: '[aria-label*="ms" i], [title*="ms" i], [class*="ping" i]',
@@ -91,6 +94,7 @@
       /^(?:voice connected|terhubung ke suara|direct messages?|pesan langsung|discord call|stream\s+\d+|video|not in call)$/i,
   });
 
+  let bridgeDisposed = false;
   let connectedAt = null;
   let lastInCall = false;
   let rtcStoreRef = null;
@@ -98,8 +102,26 @@
   let streamingStoreRef = null;
   let selectedChannelStoreRef = null;
   let channelStoreRef = null;
+  let mediaEngineStoreRef = null;
+  let relationshipStoreRef = null;
+  let guildMemberStoreRef = null;
   let lastWebpackLookupAt = 0;
   const WEBPACK_LOOKUP_RETRY_MS = 10000;
+
+  // Flux store change tracking (zero DOM work inside Discord's synchronous dispatch)
+  let storeEpoch = 0;
+  let nicknameEpoch = 0;
+  let hasVoiceStoreListener = false;
+  let voiceStoreConfirmedWorking = false;
+  let idleDomVerifiedEmpty = false;
+  let verifiedIdleStoreEpoch = -1;
+  let lastIdleDomScanAt = 0;
+  const subscribedStores = new Set();
+  const storeListenerCleanups = [];
+
+  // Delta state tracking (avoids redundant IPC cloning & JSON.stringify)
+  let stateSeq = 0;
+  let lastEmittedState = null;
 
   // Cached button references (avoids redundant full-DOM querySelectorAll per poll tick)
   const buttonCache = {
@@ -112,33 +134,23 @@
   };
   let cachedClickablePingEl = null;
   let lastOptionalScanAt = 0;
-  const OPTIONAL_SCAN_TTL_MS = 1800;
+  let lastCoreIdleScanAt = 0;
+  const OPTIONAL_SCAN_TTL_MS = 3500;
+  const IDLE_DOM_SCAN_TTL_MS = 2500;
 
   // WeakMap cache keyed by HTMLVideoElement (zero memory leak when elements detach)
-  const ownVideoCache = new WeakMap();
+  // Caches classification, CSS mirror orientation, and tile label to eliminate forced reflows
+  const videoMetaCache = new WeakMap();
+  const VIDEO_META_CACHE_TTL_MS = 10000;
 
   // Session-numbered local WebRTC multi-stream sender state (eliminates replaceTrack glitch)
   const MAX_STREAMS = 6;
   const ICE_GATHER_WAIT_MS = 25;
-  const ACTIVE_TIER_SPEC = Object.freeze({
-    maxBitrate: 12_000_000,
-    maxFramerate: 60,
-    scaleResolutionDownBy: 1,
-    scalabilityMode: 'L1T1',
-    priority: 'high',
-    networkPriority: 'high',
-  });
-  const STANDBY_TIER_SPEC = Object.freeze({
-    maxBitrate: 800_000,
-    maxFramerate: 15,
-    scaleResolutionDownBy: 2,
-    scalabilityMode: 'L1T1',
-    priority: 'low',
-    networkPriority: 'low',
-  });
   let senderPc = null;
   let videoSenders = [];
   let activeStreams = [];
+  let activePeerMeta = [];
+  let activeTarget = { targetWidth: 0, targetHeight: 0, cssWidth: 0 };
   let activeSignature = '';
   let activeTierIndex = -1;
   let preferredVideoKey = null;
@@ -167,6 +179,51 @@
     return label.length > 0 && matchesAny(label, patterns);
   }
 
+  function scanButtonsIntoCache(buttonList, missingKeys) {
+    if (!buttonList || missingKeys.length === 0) return;
+    for (let i = 0; i < buttonList.length; i += 1) {
+      const btn = buttonList[i];
+      const label = (btn.getAttribute('aria-label') || '').trim();
+      if (!label) continue;
+
+      for (let j = missingKeys.length - 1; j >= 0; j -= 1) {
+        const key = missingKeys[j];
+        if (matchesAny(label, SELECTORS.actionPatterns[key])) {
+          buttonCache[key] = btn;
+          missingKeys.splice(j, 1);
+        }
+      }
+      if (missingKeys.length === 0) break;
+    }
+  }
+
+  function scanVoicePanelsForMissing(missingKeys) {
+    if (missingKeys.length === 0) return;
+    const panels = [];
+    if (buttonCache.disconnect && typeof buttonCache.disconnect.closest === 'function') {
+      const ownPanel = buttonCache.disconnect.closest(SELECTORS.voicePanel);
+      if (ownPanel) panels.push(ownPanel);
+    }
+    const scoped = document.querySelectorAll(SELECTORS.voicePanelScope);
+    for (let i = 0; i < scoped.length; i += 1) {
+      if (panels.indexOf(scoped[i]) === -1) panels.push(scoped[i]);
+    }
+    for (let i = 0; i < panels.length && missingKeys.length > 0; i += 1) {
+      if (typeof panels[i].querySelectorAll === 'function') {
+        scanButtonsIntoCache(panels[i].querySelectorAll(SELECTORS.buttons), missingKeys);
+      }
+    }
+  }
+
+  function isOwnScreenSharingFromStore() {
+    if (!streamingStoreRef) return null;
+    try {
+      return Boolean(streamingStoreRef.getCurrentUserActiveStream());
+    } catch {
+      return null;
+    }
+  }
+
   function refreshButtonCache({ fullScan = true, forceScan = false } = {}) {
     const missingKeys = [];
     const keys = fullScan ? Object.keys(SELECTORS.actionPatterns) : ['disconnect'];
@@ -185,28 +242,49 @@
 
     if (missingKeys.length === 0) return buttonCache;
 
+    // Avoid scanning the whole DOM every tick solely for the mutually-exclusive stream button
+    const storeSharing = isOwnScreenSharingFromStore();
+    if (!forceScan && fullScan) {
+      const hasStop = Boolean(buttonCache.stopStream);
+      const hasStart = Boolean(buttonCache.startStream);
+      if (hasStop && !hasStart && storeSharing !== false) {
+        const idx = missingKeys.indexOf('startStream');
+        if (idx >= 0) missingKeys.splice(idx, 1);
+      } else if (hasStart && !hasStop && storeSharing !== true) {
+        const idx = missingKeys.indexOf('stopStream');
+        if (idx >= 0) missingKeys.splice(idx, 1);
+      }
+      if (missingKeys.length === 0) return buttonCache;
+    }
+
     const now = Date.now();
-    if (!forceScan && !anyCoreMissing && now - lastOptionalScanAt < OPTIONAL_SCAN_TTL_MS) {
-      return buttonCache;
+    const isIdleDisconnectLookup = !fullScan && !buttonCache.disconnect;
+    if (!forceScan) {
+      if (isIdleDisconnectLookup) {
+        if (lastCoreIdleScanAt > 0 && now - lastCoreIdleScanAt < IDLE_DOM_SCAN_TTL_MS) {
+          return buttonCache;
+        }
+        lastCoreIdleScanAt = now;
+      } else if (!anyCoreMissing && now - lastOptionalScanAt < OPTIONAL_SCAN_TTL_MS) {
+        return buttonCache;
+      }
     }
     if (fullScan) lastOptionalScanAt = now;
 
-    const buttons = document.querySelectorAll(SELECTORS.buttons);
-    for (let i = 0; i < buttons.length; i += 1) {
-      const btn = buttons[i];
-      const label = (btn.getAttribute('aria-label') || '').trim();
-      if (!label) continue;
+    // Scoped voice-panel lookup first (visits ~5 buttons instead of hundreds)
+    scanVoicePanelsForMissing(missingKeys);
+    if (missingKeys.length === 0) return buttonCache;
 
-      for (let j = missingKeys.length - 1; j >= 0; j -= 1) {
-        const key = missingKeys[j];
-        if (matchesAny(label, SELECTORS.actionPatterns[key])) {
-          buttonCache[key] = btn;
-          missingKeys.splice(j, 1);
-        }
-      }
-      if (missingKeys.length === 0) break;
+    if (
+      !forceScan &&
+      fullScan &&
+      !anyCoreMissing &&
+      missingKeys.every((k) => k === 'stopStream' || k === 'startStream' || k === 'camera')
+    ) {
+      return buttonCache;
     }
 
+    scanButtonsIntoCache(document.querySelectorAll(SELECTORS.buttons), missingKeys);
     return buttonCache;
   }
 
@@ -276,6 +354,61 @@
     }
   }
 
+  function onStoreChange() {
+    storeEpoch += 1;
+  }
+
+  function onNicknameStoreChange() {
+    storeEpoch += 1;
+    nicknameEpoch += 1;
+  }
+
+  function subscribeStoreListener(store, listener = onStoreChange) {
+    if (!store || subscribedStores.has(store)) return false;
+    if (
+      typeof store.addChangeListener !== 'function' ||
+      typeof store.removeChangeListener !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      store.addChangeListener(listener);
+      subscribedStores.add(store);
+      storeListenerCleanups.push(() => {
+        try {
+          store.removeChangeListener(listener);
+        } catch {
+          // ignore
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function detachStoreListeners() {
+    for (let i = 0; i < storeListenerCleanups.length; i += 1) {
+      storeListenerCleanups[i]();
+    }
+    storeListenerCleanups.length = 0;
+    subscribedStores.clear();
+    hasVoiceStoreListener = false;
+  }
+
+  function allStoresResolved() {
+    return Boolean(
+      rtcStoreRef &&
+        userStoreRef &&
+        streamingStoreRef &&
+        selectedChannelStoreRef &&
+        channelStoreRef &&
+        mediaEngineStoreRef &&
+        relationshipStoreRef &&
+        guildMemberStoreRef
+    );
+  }
+
   function matchAndAssignStore(c) {
     if (!isRealStoreCandidate(c)) return;
     let storeName = '';
@@ -312,6 +445,7 @@
             typeof c.getAllActiveStreams === 'function')))
     ) {
       streamingStoreRef = c;
+      subscribeStoreListener(c);
     }
     if (
       !selectedChannelStoreRef &&
@@ -319,6 +453,9 @@
         (typeof c.getVoiceChannelId === 'function' && typeof c.getChannelId === 'function'))
     ) {
       selectedChannelStoreRef = c;
+      if (subscribeStoreListener(c)) {
+        hasVoiceStoreListener = true;
+      }
     }
     if (
       !channelStoreRef &&
@@ -329,18 +466,36 @@
     ) {
       channelStoreRef = c;
     }
+    if (
+      !mediaEngineStoreRef &&
+      (storeName === 'MediaEngineStore' ||
+        (typeof c.isSelfMute === 'function' && typeof c.isSelfDeaf === 'function'))
+    ) {
+      mediaEngineStoreRef = c;
+      subscribeStoreListener(c);
+    }
+    if (
+      !relationshipStoreRef &&
+      (storeName === 'RelationshipStore' ||
+        (typeof c.getNickname === 'function' &&
+          (typeof c.isFriend === 'function' || typeof c.getFriendIDs === 'function')))
+    ) {
+      relationshipStoreRef = c;
+      subscribeStoreListener(c, onNicknameStoreChange);
+    }
+    if (
+      !guildMemberStoreRef &&
+      (storeName === 'GuildMemberStore' ||
+        (typeof c.getNick === 'function' &&
+          (typeof c.getMember === 'function' || typeof c.getMembers === 'function')))
+    ) {
+      guildMemberStoreRef = c;
+      subscribeStoreListener(c, onNicknameStoreChange);
+    }
   }
 
   function ensureWebpackStores() {
-    if (
-      rtcStoreRef &&
-      userStoreRef &&
-      streamingStoreRef &&
-      selectedChannelStoreRef &&
-      channelStoreRef
-    ) {
-      return;
-    }
+    if (allStoresResolved()) return;
     const now = Date.now();
     if (now - lastWebpackLookupAt < WEBPACK_LOOKUP_RETRY_MS) return;
     lastWebpackLookupAt = now;
@@ -367,15 +522,7 @@
         for (let j = 0; j < candidates.length; j += 1) {
           matchAndAssignStore(candidates[j]);
         }
-        if (
-          rtcStoreRef &&
-          userStoreRef &&
-          streamingStoreRef &&
-          selectedChannelStoreRef &&
-          channelStoreRef
-        ) {
-          break;
-        }
+        if (allStoresResolved()) break;
       }
     } catch {
       // Fallback to DOM detection below
@@ -384,7 +531,14 @@
 
   function getDisplayNameFromUser(user) {
     if (!user || typeof user !== 'object') return '';
-    for (const candidate of [user.globalName, user.global_name, user.displayName, user.username]) {
+    for (const candidate of [
+      user.nick,
+      user.nickname,
+      user.globalName,
+      user.global_name,
+      user.displayName,
+      user.username,
+    ]) {
       if (typeof candidate === 'string' && candidate.trim().length > 0) {
         return candidate.trim();
       }
@@ -392,16 +546,79 @@
     return '';
   }
 
+  function getActiveVoiceGuildId() {
+    if (!selectedChannelStoreRef || !channelStoreRef) return null;
+    try {
+      const vcId = selectedChannelStoreRef.getVoiceChannelId();
+      if (!vcId) return null;
+      const ch = channelStoreRef.getChannel(vcId);
+      return ch && ch.guild_id ? String(ch.guild_id) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolvePreferredPeerName(
+    userId,
+    fallbackUserObj = null,
+    guildId = null,
+    directNick = ''
+  ) {
+    const uid = userId !== undefined && userId !== null ? String(userId) : '';
+
+    // 1. Server nickname (when inside a Guild voice channel)
+    if (uid && guildId && guildMemberStoreRef && typeof guildMemberStoreRef.getNick === 'function') {
+      try {
+        const serverNick = guildMemberStoreRef.getNick(String(guildId), uid);
+        if (typeof serverNick === 'string' && serverNick.trim().length > 0) {
+          return serverNick.trim();
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2. Friend nickname (set personally by current user in DMs/Friends)
+    if (uid && relationshipStoreRef && typeof relationshipStoreRef.getNickname === 'function') {
+      try {
+        const friendNick = relationshipStoreRef.getNickname(uid);
+        if (typeof friendNick === 'string' && friendNick.trim().length > 0) {
+          return friendNick.trim();
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 3. Direct React Fiber nick prop (e.g. participant.userNick / member.nick)
+    if (typeof directNick === 'string' && directNick.trim().length > 0) {
+      return directNick.trim();
+    }
+
+    // 4. Global display name or username from UserStore / fallback user object
+    if (uid && userStoreRef && typeof userStoreRef.getUser === 'function') {
+      try {
+        const resolved = getDisplayNameFromUser(userStoreRef.getUser(uid));
+        if (resolved) return resolved;
+      } catch {
+        // ignore
+      }
+    }
+    return getDisplayNameFromUser(fallbackUserObj);
+  }
+
   function getCurrentUserIdentity() {
     ensureWebpackStores();
     const names = new Set();
     let id = null;
+    let displayName = '';
 
     if (userStoreRef) {
       try {
         const me = userStoreRef.getCurrentUser();
         if (me && typeof me === 'object') {
           if (me.id) id = String(me.id);
+          displayName = getDisplayNameFromUser(me);
           for (const raw of [me.globalName, me.global_name, me.displayName, me.username]) {
             if (typeof raw === 'string' && raw.trim().length > 0) {
               names.add(raw.trim().toLowerCase());
@@ -422,7 +639,7 @@
       }
     }
 
-    return { id, names, isSharingScreen };
+    return { id, names, displayName, isSharingScreen };
   }
 
   function extractPingNumber(store) {
@@ -613,13 +830,155 @@
     return false;
   }
 
+  const SNOWFLAKE_RE = /^\d{16,22}$/;
+
+  function extractSnowflakeFromMaybeStreamId(raw) {
+    if (typeof raw !== 'string') return '';
+    if (SNOWFLAKE_RE.test(raw)) return raw;
+    const parts = raw.split(':');
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      if (SNOWFLAKE_RE.test(parts[i])) return parts[i];
+    }
+    return '';
+  }
+
+  function extractUserFromFiberProps(props) {
+    if (!props || typeof props !== 'object') return null;
+
+    let directNick = '';
+    for (const nk of ['nick', 'userNick']) {
+      if (typeof props[nk] === 'string' && props[nk].trim()) {
+        directNick = props[nk].trim();
+        break;
+      }
+    }
+    if (!directNick && props.member && typeof props.member.nick === 'string' && props.member.nick.trim()) {
+      directNick = props.member.nick.trim();
+    }
+    if (!directNick && props.participant) {
+      for (const pk of ['userNick', 'nick']) {
+        if (typeof props.participant[pk] === 'string' && props.participant[pk].trim()) {
+          directNick = props.participant[pk].trim();
+          break;
+        }
+      }
+    }
+
+    const fiberGuildId =
+      (props.guildId && SNOWFLAKE_RE.test(String(props.guildId)) && String(props.guildId)) ||
+      (props.channel && props.channel.guild_id && String(props.channel.guild_id)) ||
+      (props.participant && props.participant.guildId && String(props.participant.guildId)) ||
+      null;
+
+    const candidates = [
+      props.user,
+      props.participant && props.participant.user,
+      props.member && props.member.user,
+      props.participant,
+      props.member,
+    ];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const obj = candidates[i];
+      if (!obj || typeof obj !== 'object') continue;
+      const uidRaw = obj.userId ?? obj.id;
+      const uid =
+        uidRaw !== undefined && uidRaw !== null
+          ? SNOWFLAKE_RE.test(String(uidRaw))
+            ? String(uidRaw)
+            : extractSnowflakeFromMaybeStreamId(String(uidRaw))
+          : '';
+      if (uid) {
+        return {
+          userId: uid,
+          userObj: obj.username || obj.globalName || obj.global_name || obj.nick ? obj : null,
+          directNick,
+          guildId: fiberGuildId,
+        };
+      }
+    }
+    for (const key of ['userId', 'ownerId']) {
+      const val = props[key];
+      if (val !== undefined && val !== null && SNOWFLAKE_RE.test(String(val))) {
+        return { userId: String(val), userObj: null, directNick, guildId: fiberGuildId };
+      }
+    }
+    for (const streamObj of [props.stream, props.activeStream]) {
+      if (streamObj && streamObj.ownerId && SNOWFLAKE_RE.test(String(streamObj.ownerId))) {
+        return {
+          userId: String(streamObj.ownerId),
+          userObj: null,
+          directNick,
+          guildId:
+            fiberGuildId ||
+            (streamObj.guildId && SNOWFLAKE_RE.test(String(streamObj.guildId))
+              ? String(streamObj.guildId)
+              : null),
+        };
+      }
+    }
+    return null;
+  }
+
+  function readVideoUserFromFiber(video, tile, identity) {
+    const startNodes = [];
+    if (tile && tile !== video) startNodes.push(tile);
+    if (tile && tile.parentElement && tile.parentElement !== tile) startNodes.push(tile.parentElement);
+    startNodes.push(video);
+
+    const activeGuildId = getActiveVoiceGuildId();
+    for (let n = 0; n < startNodes.length; n += 1) {
+      const el = startNodes[n];
+      if (!el || typeof el !== 'object') continue;
+      const fiberKey = Object.keys(el).find(
+        (k) => k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance')
+      );
+      if (!fiberKey) continue;
+      let fiber = el[fiberKey];
+      for (let depth = 0; fiber && depth < 28; depth += 1) {
+        const props = fiber.memoizedProps;
+        const found = extractUserFromFiberProps(props);
+        if (found) {
+          const isOwn = Boolean(identity && identity.id && found.userId === String(identity.id));
+          const resolvedName = isOwn
+            ? identity.displayName || getDisplayNameFromUser(found.userObj) || found.directNick
+            : resolvePreferredPeerName(
+                found.userId,
+                found.userObj,
+                found.guildId || activeGuildId,
+                found.directNick
+              );
+          return { isOwn, name: resolvedName };
+        }
+        fiber = fiber.return;
+      }
+    }
+    return null;
+  }
+
+  function findOuterVideoTile(video) {
+    if (!video || typeof video.closest !== 'function') return null;
+    // Prefer outer [class*="tile_"] / participant container first so inner [class*="videoFrame_"] does not hide sibling labels
+    return (
+      video.closest('[class*="tile_"], [class*="tileContainer_"], [class*="participant_"]') ||
+      video.closest('[class*="root_"], [class*="videoFrame_"], [role="button"]')
+    );
+  }
+
   function getRawTileLabel(tile) {
     if (!tile) return '';
-    const overlay =
-      typeof tile.querySelector === 'function' ? tile.querySelector(SELECTORS.videoLabel) : null;
-    if (overlay && overlay.textContent) {
-      const text = overlay.textContent.trim();
-      if (text && !isGenericName(text)) return text;
+    if (typeof tile.querySelectorAll === 'function') {
+      const labels = tile.querySelectorAll(SELECTORS.videoLabel);
+      for (let i = 0; i < labels.length; i += 1) {
+        const text = labels[i] && labels[i].textContent ? labels[i].textContent.trim() : '';
+        if (text && !isGenericName(text)) return text;
+      }
+    }
+    if (typeof tile.querySelector === 'function') {
+      const overlay = tile.querySelector(SELECTORS.videoLabel);
+      if (overlay && overlay.textContent) {
+        const text = overlay.textContent.trim();
+        if (text && !isGenericName(text)) return text;
+      }
     }
     const aria =
       (typeof tile.getAttribute === 'function' ? tile.getAttribute('aria-label') : '') || '';
@@ -653,111 +1012,18 @@
     return false;
   }
 
-  function classifyVideoElement(video, identity) {
-    if (!video) {
-      return { ignore: true, isOwn: false, isOwnScreen: false, isOwnCamera: false };
-    }
-
-    const liveTrack = getPrimaryLiveVideoTrack(video);
-    const trackKey = liveTrack ? `${liveTrack.id || ''}:${liveTrack.label || ''}` : 'no-track';
-    const cls = typeof video.className === 'string' ? video.className : '';
-    const sharingFlag = identity && identity.isSharingScreen ? '1' : '0';
-    const cacheKey = `${cls}|${trackKey}|${sharingFlag}`;
-    const now = Date.now();
-    const cached = ownVideoCache.get(video);
-    if (cached && cached.cacheKey === cacheKey && now - cached.ts < 1200) {
-      return cached.result;
-    }
-
-    let result = { ignore: false, isOwn: false, isOwnScreen: false, isOwnCamera: false };
-
-    if (typeof video.closest === 'function' && video.closest(SELECTORS.ignoredVideoContainers)) {
-      result = { ignore: true, isOwn: false, isOwnScreen: false, isOwnCamera: false };
-      ownVideoCache.set(video, { cacheKey, result, ts: now });
-      return result;
-    }
-
-    if (isLocalScreenCaptureTrack(liveTrack)) {
-      result = { ignore: false, isOwn: true, isOwnScreen: true, isOwnCamera: false };
-      ownVideoCache.set(video, { cacheKey, result, ts: now });
-      return result;
-    }
-
-    const tile =
-      typeof video.closest === 'function'
-        ? video.closest('[class*="tile_"], [class*="videoFrame_"], [role="button"]')
-        : null;
-    const tileCls = tile && typeof tile.className === 'string' ? tile.className : '';
-    const tileAria =
-      tile && typeof tile.getAttribute === 'function'
-        ? (tile.getAttribute('aria-label') || '').toLowerCase()
+  function readInlineTransform(node) {
+    try {
+      return node && node.style && typeof node.style.transform === 'string'
+        ? node.style.transform
         : '';
-
-    if (
-      SELECTORS.ownScreenAriaRe.test(tileAria) ||
-      /selfstream|self-stream/i.test(tileCls) ||
-      tileHasStopStreamButton(tile)
-    ) {
-      result = { ignore: false, isOwn: true, isOwnScreen: true, isOwnCamera: false };
-      ownVideoCache.set(video, { cacheKey, result, ts: now });
-      return result;
+    } catch {
+      return '';
     }
-
-    let isMirrored = /mirror/i.test(cls);
-    if (!isMirrored) {
-      try {
-        const transform = window.getComputedStyle(video).transform || '';
-        if (transform.startsWith('matrix(-1,') || transform.includes('scaleX(-1)')) {
-          isMirrored = true;
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    if (
-      isMirrored ||
-      /mirror|selfvideo|selfcam/i.test(tileCls) ||
-      SELECTORS.ownTileAriaRe.test(tileAria)
-    ) {
-      result = { ignore: false, isOwn: true, isOwnScreen: false, isOwnCamera: true };
-      ownVideoCache.set(video, { cacheKey, result, ts: now });
-      return result;
-    }
-
-    const rawTileLabel = getRawTileLabel(tile);
-    if (tileMatchesLocalName(rawTileLabel, identity)) {
-      const looksLikeScreen =
-        identity.isSharingScreen ||
-        SELECTORS.selfStreamHintRe.test(tileAria) ||
-        SELECTORS.selfStreamHintRe.test(tileCls);
-      result = looksLikeScreen
-        ? { ignore: false, isOwn: true, isOwnScreen: true, isOwnCamera: false }
-        : { ignore: false, isOwn: true, isOwnScreen: false, isOwnCamera: true };
-      ownVideoCache.set(video, { cacheKey, result, ts: now });
-      return result;
-    }
-
-    ownVideoCache.set(video, { cacheKey, result, ts: now });
-    return result;
   }
 
-  function getVideoLabel(video) {
-    const tile =
-      typeof video.closest === 'function' ? video.closest(SELECTORS.videoTile) : null;
-    const raw = getRawTileLabel(tile);
-    if (!raw) return '';
-    return raw.length > 26 ? `${raw.slice(0, 25)}…` : raw;
-  }
-
-  function canReadVideoTrack(video) {
-    if (getPrimaryLiveVideoTrack(video)) return true;
-    return (
-      typeof video.captureStream === 'function' || typeof video.mozCaptureStream === 'function'
-    );
-  }
-
-  function isElementMirrored(video) {
+  function computeNodeMirroredChain(video) {
+    let selfMirrored = false;
     let flipped = false;
     let node = video;
     for (let depth = 0; node && depth < 3; depth += 1) {
@@ -770,13 +1036,148 @@
       } catch {
         // ignore
       }
+      if (depth === 0 && nodeFlipped) selfMirrored = true;
       if (nodeFlipped) flipped = !flipped;
       node = node.parentElement || null;
     }
-    return flipped;
+    return { selfMirrored, mirrored: flipped };
   }
 
-  // Always show ONLY remote peer videos (exclude own camera & own screen share)
+  function getCachedVideoMeta(video, identity) {
+    if (!video) {
+      return {
+        ignore: true,
+        isOwn: false,
+        isOwnScreen: false,
+        isOwnCamera: false,
+        mirrored: false,
+        label: '',
+        rawTileLabel: '',
+        isScreenHint: false,
+      };
+    }
+
+    const liveTrack = getPrimaryLiveVideoTrack(video);
+    const trackKey = liveTrack ? `${liveTrack.id || ''}:${liveTrack.label || ''}` : 'no-track';
+    const cls = typeof video.className === 'string' ? video.className : '';
+    const parent = video.parentElement || null;
+    const parentCls = parent && typeof parent.className === 'string' ? parent.className : '';
+    const inlineTf = `${readInlineTransform(video)}|${readInlineTransform(parent)}`;
+    const sharingFlag = identity && identity.isSharingScreen ? '1' : '0';
+    const cacheKey = `${cls}|${parentCls}|${inlineTf}|${trackKey}|${sharingFlag}|${nicknameEpoch}`;
+    const now = Date.now();
+    const cached = videoMetaCache.get(video);
+    if (cached && cached.cacheKey === cacheKey && now - cached.ts < VIDEO_META_CACHE_TTL_MS) {
+      return cached.meta;
+    }
+
+    const meta = {
+      ignore: false,
+      isOwn: false,
+      isOwnScreen: false,
+      isOwnCamera: false,
+      mirrored: false,
+      label: '',
+      rawTileLabel: '',
+      isScreenHint: false,
+    };
+
+    if (typeof video.closest === 'function' && video.closest(SELECTORS.ignoredVideoContainers)) {
+      meta.ignore = true;
+      videoMetaCache.set(video, { cacheKey, meta, ts: now });
+      return meta;
+    }
+
+    if (isLocalScreenCaptureTrack(liveTrack)) {
+      meta.isOwn = true;
+      meta.isOwnScreen = true;
+      meta.isScreenHint = true;
+      videoMetaCache.set(video, { cacheKey, meta, ts: now });
+      return meta;
+    }
+
+    const tile = findOuterVideoTile(video);
+    const tileCls = tile && typeof tile.className === 'string' ? tile.className : '';
+    const tileAria =
+      tile && typeof tile.getAttribute === 'function'
+        ? (tile.getAttribute('aria-label') || '').toLowerCase()
+        : '';
+
+    if (
+      SELECTORS.ownScreenAriaRe.test(tileAria) ||
+      /selfstream|self-stream/i.test(tileCls) ||
+      tileHasStopStreamButton(tile)
+    ) {
+      meta.isOwn = true;
+      meta.isOwnScreen = true;
+      meta.isScreenHint = true;
+      videoMetaCache.set(video, { cacheKey, meta, ts: now });
+      return meta;
+    }
+
+    // Single unified getComputedStyle pass for both own-camera mirror detection and peer orientation
+    const chain = computeNodeMirroredChain(video);
+    meta.mirrored = chain.mirrored;
+    const isSelfMirrored = /mirror/i.test(cls) || /mirror/i.test(parentCls) || chain.selfMirrored;
+
+    const rawTileLabel = getRawTileLabel(tile);
+    const fiberUser = readVideoUserFromFiber(video, tile, identity);
+    meta.isScreenHint =
+      SELECTORS.selfStreamHintRe.test(tileAria) || SELECTORS.selfStreamHintRe.test(tileCls);
+    const fiberName = fiberUser && fiberUser.name ? fiberUser.name : '';
+    const bestLabel =
+      fiberName && !meta.isScreenHint ? fiberName : rawTileLabel || fiberName;
+    meta.rawTileLabel = bestLabel;
+    meta.label = bestLabel.length > 26 ? `${bestLabel.slice(0, 25)}…` : bestLabel;
+
+    if (fiberUser) {
+      if (fiberUser.isOwn) {
+        const looksLikeScreen = identity.isSharingScreen || meta.isScreenHint;
+        meta.isOwn = true;
+        meta.isOwnScreen = looksLikeScreen;
+        meta.isOwnCamera = !looksLikeScreen;
+      }
+      videoMetaCache.set(video, { cacheKey, meta, ts: now });
+      return meta;
+    }
+
+    const matchesSelfName = tileMatchesLocalName(bestLabel, identity);
+    const hasExplicitPeerName = Boolean(bestLabel) && !matchesSelfName;
+
+    // Never misclassify a tile whose explicit label belongs to another user as own camera.
+    if (
+      !hasExplicitPeerName &&
+      (isSelfMirrored ||
+        /mirror|selfvideo|selfcam/i.test(tileCls) ||
+        SELECTORS.ownTileAriaRe.test(tileAria))
+    ) {
+      meta.isOwn = true;
+      meta.isOwnCamera = true;
+      videoMetaCache.set(video, { cacheKey, meta, ts: now });
+      return meta;
+    }
+
+    if (matchesSelfName) {
+      const looksLikeScreen = identity.isSharingScreen || meta.isScreenHint;
+      meta.isOwn = true;
+      meta.isOwnScreen = looksLikeScreen;
+      meta.isOwnCamera = !looksLikeScreen;
+      videoMetaCache.set(video, { cacheKey, meta, ts: now });
+      return meta;
+    }
+
+    videoMetaCache.set(video, { cacheKey, meta, ts: now });
+    return meta;
+  }
+
+  function canReadVideoTrack(video) {
+    if (getPrimaryLiveVideoTrack(video)) return true;
+    return (
+      typeof video.captureStream === 'function' || typeof video.mozCaptureStream === 'function'
+    );
+  }
+
+  // Remote peer videos come first; own camera is switchable with own username; own screen share is always excluded
   function getActivePeerVideos(identity = getCurrentUserIdentity()) {
     const videos = document.querySelectorAll('video');
     const peers = [];
@@ -785,21 +1186,37 @@
       const v = videos[i];
       if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) continue;
       if (!canReadVideoTrack(v)) continue;
-      const cls = classifyVideoElement(v, identity);
-      if (cls.ignore || cls.isOwn) continue;
+      const meta = getCachedVideoMeta(v, identity);
+      if (meta.ignore || meta.isOwnScreen) continue;
+
+      const isOwn = Boolean(meta.isOwnCamera);
+      const rawOwnLabel = identity && identity.displayName ? identity.displayName : '';
+      const label = isOwn
+        ? (rawOwnLabel
+            ? rawOwnLabel.length > 26
+              ? `${rawOwnLabel.slice(0, 25)}…`
+              : rawOwnLabel
+            : meta.label || 'You')
+        : meta.label;
 
       peers.push({
         el: v,
         area: v.videoWidth * v.videoHeight,
         width: v.videoWidth,
         height: v.videoHeight,
-        label: getVideoLabel(v),
-        mirrored: isElementMirrored(v),
+        label,
+        isOwn,
+        mirrored: meta.mirrored,
+        isScreenShare:
+          !isOwn && (meta.isScreenHint || (v.videoWidth >= 1600 && v.videoHeight >= 900)),
       });
     }
 
-    // Prefer largest remote stream first (peer screen share > peer camera)
-    peers.sort((a, b) => b.area - a.area);
+    // Prefer remote peer streams ahead of own camera; within each group prefer largest area
+    peers.sort((a, b) => {
+      if (a.isOwn !== b.isOwn) return a.isOwn ? 1 : -1;
+      return b.area - a.area;
+    });
     return peers;
   }
 
@@ -816,25 +1233,27 @@
           if (ch) {
             // Type 1 = 1-on-1 DM
             if (ch.type === 1) {
-              if (Array.isArray(ch.recipients) && userStoreRef && typeof userStoreRef.getUser === 'function') {
+              if (Array.isArray(ch.recipients)) {
                 const peerId = ch.recipients.find((rid) => String(rid) !== String(identity.id));
                 if (peerId) {
-                  name = getDisplayNameFromUser(userStoreRef.getUser(peerId));
+                  name = resolvePreferredPeerName(peerId);
                 }
               }
               if (!name && Array.isArray(ch.rawRecipients)) {
                 const peerObj = ch.rawRecipients.find((u) => u && String(u.id) !== String(identity.id));
-                name = getDisplayNameFromUser(peerObj);
+                if (peerObj) {
+                  name = resolvePreferredPeerName(peerObj.id, peerObj);
+                }
               }
             } else if (ch.type === 3) {
               // Type 3 = Group DM
               if (typeof ch.name === 'string' && ch.name.trim()) {
                 name = ch.name.trim();
-              } else if (Array.isArray(ch.recipients) && userStoreRef && typeof userStoreRef.getUser === 'function') {
+              } else if (Array.isArray(ch.recipients)) {
                 const peerNames = ch.recipients
                   .filter((rid) => String(rid) !== String(identity.id))
                   .slice(0, 3)
-                  .map((rid) => getDisplayNameFromUser(userStoreRef.getUser(rid)))
+                  .map((rid) => resolvePreferredPeerName(rid))
                   .filter(Boolean);
                 if (peerNames.length > 0) name = peerNames.join(', ');
               }
@@ -853,7 +1272,24 @@
       name = '';
       const panel = disconnectBtn.closest(SELECTORS.voicePanel) || document.body;
       const statusLink = panel.querySelector(SELECTORS.channelLink);
-      if (statusLink && statusLink.textContent) {
+      const href =
+        statusLink && typeof statusLink.getAttribute === 'function'
+          ? statusLink.getAttribute('href') || ''
+          : '';
+      const isDmHref = href.includes('/channels/@me/');
+
+      // For DM calls, main header h1 shows Friend Nickname / Display Name, whereas statusLink may show raw @username
+      if (isDmHref) {
+        const dmHeader = document.querySelector(SELECTORS.headerTitle);
+        if (dmHeader && dmHeader.textContent) {
+          const title = dmHeader.textContent.trim();
+          if (!isGenericName(title) && title.length <= 40) {
+            name = title;
+          }
+        }
+      }
+
+      if (!name && statusLink && statusLink.textContent) {
         const parts = statusLink.textContent
           .trim()
           .split('/')
@@ -936,22 +1372,34 @@
     senderPc = null;
     videoSenders = [];
     activeStreams = [];
+    activePeerMeta = [];
     activeSignature = '';
     activeTierIndex = -1;
     signalingQueue = [];
   }
 
-  function applyMotionHint(track) {
+  function isSenderConnectionHealthy() {
+    return Boolean(
+      senderPc &&
+        activeSignature &&
+        senderPc.connectionState !== 'failed' &&
+        senderPc.connectionState !== 'closed' &&
+        senderPc.iceConnectionState !== 'failed' &&
+        senderPc.iceConnectionState !== 'closed'
+    );
+  }
+
+  function applyMotionHint(track, fps = 30) {
     if (track && 'contentHint' in track) {
       try {
-        track.contentHint = 'motion';
+        track.contentHint = fps >= 60 ? 'detail' : 'motion';
       } catch {
         // ignore
       }
     }
   }
 
-  function getVideoTrackFromElement(videoEl) {
+  function getVideoTrackFromElement(videoEl, captureFps = 30) {
     const liveTrack = getPrimaryLiveVideoTrack(videoEl);
     if (liveTrack) {
       let track = liveTrack;
@@ -964,18 +1412,92 @@
           track = liveTrack;
         }
       }
-      applyMotionHint(track);
+      applyMotionHint(track, captureFps);
       return { track, sourceTrack: liveTrack, owned };
     }
 
     const capture =
       typeof videoEl.captureStream === 'function'
-        ? videoEl.captureStream(60)
-        : videoEl.mozCaptureStream(60);
+        ? videoEl.captureStream(captureFps)
+        : videoEl.mozCaptureStream(captureFps);
     const tracks = capture.getVideoTracks();
     if (!tracks || tracks.length === 0) return null;
-    applyMotionHint(tracks[0]);
+    applyMotionHint(tracks[0], captureFps);
     return { track: tracks[0], sourceTrack: null, owned: true };
+  }
+
+  function normalizeTarget(payload) {
+    if (!payload || typeof payload !== 'object') return activeTarget;
+    const tw = Number(payload.targetWidth);
+    const th = Number(payload.targetHeight);
+    const cw = Number(payload.cssWidth);
+    return {
+      targetWidth: Number.isFinite(tw) && tw > 0 ? Math.round(tw) : activeTarget.targetWidth,
+      targetHeight: Number.isFinite(th) && th > 0 ? Math.round(th) : activeTarget.targetHeight,
+      cssWidth: Number.isFinite(cw) && cw > 0 ? Math.round(cw) : activeTarget.cssWidth,
+    };
+  }
+
+  function computeEncoderSpec(peerMeta, target, isActive) {
+    if (!isActive) {
+      return {
+        degradationPreference: 'balanced',
+        active: false,
+        maxBitrate: 64_000,
+        maxFramerate: 1,
+        scaleResolutionDownBy: 4,
+        scalabilityMode: 'L1T1',
+        priority: 'low',
+        networkPriority: 'low',
+      };
+    }
+
+    const isScreen = Boolean(peerMeta && peerMeta.isScreenShare);
+    const srcW = Math.max(1, Number(peerMeta && peerMeta.width) || 1280);
+    const srcH = Math.max(1, Number(peerMeta && peerMeta.height) || 720);
+    const tgtW = Number(target && target.targetWidth) || 0;
+    const tgtH = Number(target && target.targetHeight) || 0;
+    const hasTarget = tgtW > 0 && tgtH > 0;
+    const cssWidth = Number(target && target.cssWidth) || tgtW || 0;
+    const enlarged = !hasTarget || cssWidth > 380;
+    const maxFramerate = isScreen || enlarged ? 60 : 30;
+
+    let scale = 1;
+    if (hasTarget) {
+      const floorW = isScreen ? 1280 : 854;
+      const floorH = isScreen ? 720 : 480;
+      const desiredW = Math.max(tgtW * 1.35, floorW);
+      const desiredH = Math.max(tgtH * 1.35, floorH);
+      const rawScale = Math.min(srcW / desiredW, srcH / desiredH);
+      if (rawScale > 1.05) {
+        scale = Math.min(4, Math.round(rawScale * 100) / 100);
+      }
+    }
+
+    const effPixelsPerSec = (srcW / scale) * (srcH / scale) * maxFramerate;
+    let maxBitrate;
+    if ((isScreen && scale === 1) || !hasTarget) {
+      maxBitrate = 10_000_000;
+    } else if (isScreen) {
+      maxBitrate = 3_500_000;
+    } else if (effPixelsPerSec <= 16_000_000) {
+      maxBitrate = 1_800_000;
+    } else if (effPixelsPerSec <= 40_000_000) {
+      maxBitrate = 3_500_000;
+    } else {
+      maxBitrate = 6_000_000;
+    }
+
+    return {
+      degradationPreference: isScreen ? 'maintain-resolution' : 'maintain-framerate',
+      active: true,
+      maxBitrate,
+      maxFramerate,
+      scaleResolutionDownBy: scale,
+      scalabilityMode: 'L1T1',
+      priority: 'high',
+      networkPriority: 'high',
+    };
   }
 
   function getVideoKey(videoEl) {
@@ -1029,17 +1551,18 @@
     }
   }
 
-  async function applySenderTierParams(sender, isActive) {
+  async function applySenderTierParams(sender, peerMeta, target, isActive) {
     if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
       return;
     }
-    const spec = isActive ? ACTIVE_TIER_SPEC : STANDBY_TIER_SPEC;
+    const spec = computeEncoderSpec(peerMeta, target, isActive);
     try {
       const params = sender.getParameters();
-      params.degradationPreference = 'maintain-framerate';
+      params.degradationPreference = spec.degradationPreference;
       if (!params.encodings || params.encodings.length === 0) {
         params.encodings = [{}];
       }
+      params.encodings[0].active = spec.active;
       params.encodings[0].maxBitrate = spec.maxBitrate;
       params.encodings[0].maxFramerate = spec.maxFramerate;
       params.encodings[0].scaleResolutionDownBy = spec.scaleResolutionDownBy;
@@ -1053,10 +1576,11 @@
     }
     try {
       const fallbackParams = sender.getParameters();
-      fallbackParams.degradationPreference = 'maintain-framerate';
+      fallbackParams.degradationPreference = spec.degradationPreference;
       if (!fallbackParams.encodings || fallbackParams.encodings.length === 0) {
         fallbackParams.encodings = [{}];
       }
+      fallbackParams.encodings[0].active = spec.active;
       fallbackParams.encodings[0].maxBitrate = spec.maxBitrate;
       fallbackParams.encodings[0].maxFramerate = spec.maxFramerate;
       fallbackParams.encodings[0].scaleResolutionDownBy = spec.scaleResolutionDownBy;
@@ -1068,7 +1592,25 @@
 
   async function applyAllSenderTiers(senders, activeIdx) {
     if (!Array.isArray(senders) || senders.length === 0) return;
-    await Promise.all(senders.map((sender, i) => applySenderTierParams(sender, i === activeIdx)));
+    await Promise.all(
+      senders.map((sender, i) =>
+        applySenderTierParams(sender, activePeerMeta[i], activeTarget, i === activeIdx)
+      )
+    );
+  }
+
+  async function updateVideoTarget(payload) {
+    activeTarget = normalizeTarget(payload);
+    if (bridgeDisposed || !isSenderConnectionHealthy() || videoSenders.length === 0) {
+      return { ok: false };
+    }
+    const pc = senderPc;
+    const pcSessionId = currentSessionId;
+    await applyAllSenderTiers(videoSenders, activeTierIndex >= 0 ? activeTierIndex : 0);
+    if (bridgeDisposed || senderPc !== pc || currentSessionId !== pcSessionId) {
+      return { ok: false };
+    }
+    return { ok: true, index: activeTierIndex };
   }
 
   function waitForLocalIceGathering(pc, timeoutMs = ICE_GATHER_WAIT_MS) {
@@ -1103,8 +1645,13 @@
   }
 
   async function startVideo(payload) {
+    if (bridgeDisposed) {
+      return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+    }
     const selectedIndex = Number(payload && payload.selectedIndex) || 0;
     const userSwitched = Boolean(payload && payload.userSwitched);
+    activeTarget = normalizeTarget(payload);
+
     const allPeers = getActivePeerVideos();
     const peers = allPeers.slice(0, MAX_STREAMS);
 
@@ -1127,33 +1674,40 @@
     preferredVideoKey = keys[idx];
 
     if (
-      senderPc &&
+      isSenderConnectionHealthy() &&
       videoSenders.length === peers.length &&
       activeSignature === signature &&
-      senderPc.connectionState !== 'failed' &&
-      senderPc.connectionState !== 'closed' &&
-      senderPc.iceConnectionState !== 'failed' &&
       senderPc.iceConnectionState !== 'disconnected'
     ) {
-      if (idx !== activeTierIndex) {
-        activeTierIndex = idx;
-        await applyAllSenderTiers(videoSenders, idx);
-      }
+      const pc = senderPc;
+      const pcSessionId = currentSessionId;
+      activePeerMeta = peers.map((p) => ({
+        width: p.width,
+        height: p.height,
+        isScreenShare: Boolean(p.isScreenShare),
+      }));
       // Refresh live labels & mirror orientation per slot without touching tracks
       activeStreams = activeStreams.map((entry, i) => ({
         key: keys[i],
         streamId: entry.streamId,
         label: peers[i].label || '',
+        isOwn: Boolean(peers[i].isOwn),
         mirrored: Boolean(peers[i].mirrored),
       }));
-      const cur = activeStreams[idx] || { label: '', mirrored: false };
+      activeTierIndex = idx;
+      await applyAllSenderTiers(videoSenders, idx);
+      if (bridgeDisposed || senderPc !== pc || currentSessionId !== pcSessionId || !activeSignature) {
+        return { active: false, index: 0, count: 0, label: '', isOwn: false, mirrored: false, streams: [] };
+      }
+      const cur = activeStreams[idx] || { label: '', isOwn: false, mirrored: false };
       return {
         active: true,
         reused: true,
-        sessionId: currentSessionId,
+        sessionId: pcSessionId,
         index: idx,
         count: activeStreams.length,
         label: cur.label,
+        isOwn: Boolean(cur.isOwn),
         mirrored: cur.mirrored,
         streams: activeStreams,
         width: peers[idx].width,
@@ -1165,11 +1719,14 @@
 
     const prepared = [];
     for (let i = 0; i < peers.length; i += 1) {
-      const extracted = getVideoTrackFromElement(peers[i].el);
+      const peer = peers[i];
+      const captureFps =
+        peer.isScreenShare || activeTarget.cssWidth === 0 || activeTarget.cssWidth > 380 ? 60 : 30;
+      const extracted = getVideoTrackFromElement(peer.el, captureFps);
       if (!extracted || !extracted.track) continue;
       if (extracted.owned) clonedTracks.push(extracted.track);
       prepared.push({
-        peer: peers[i],
+        peer,
         key: keys[i],
         track: extracted.track,
         sourceTrack: extracted.sourceTrack,
@@ -1177,6 +1734,7 @@
     }
 
     if (prepared.length === 0) {
+      closeVideoSender();
       return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
     }
 
@@ -1190,6 +1748,7 @@
 
     const senders = [];
     const streamsMeta = [];
+    const peerMetas = [];
     for (let i = 0; i < prepared.length; i += 1) {
       const item = prepared[i];
       watchTrackEnded(item.track);
@@ -1203,15 +1762,22 @@
         key: item.key,
         streamId: outStream.id || `stream-${i}`,
         label: item.peer.label || '',
+        isOwn: Boolean(item.peer.isOwn),
         mirrored: Boolean(item.peer.mirrored),
+      });
+      peerMetas.push({
+        width: item.peer.width,
+        height: item.peer.height,
+        isScreenShare: Boolean(item.peer.isScreenShare),
       });
     }
     videoSenders = senders;
     activeStreams = streamsMeta;
+    activePeerMeta = peerMetas;
     applyLowLatencyCodecPrefs(pc);
 
     pc.onicecandidate = (e) => {
-      if (e.candidate && currentSessionId === pcSessionId) {
+      if (e.candidate && !bridgeDisposed && currentSessionId === pcSessionId) {
         signalingQueue.push({
           type: 'ice',
           sessionId: pcSessionId,
@@ -1229,20 +1795,30 @@
       }
     };
 
-    const offer = await pc.createOffer({
-      offerToReceiveAudio: false,
-      offerToReceiveVideo: false,
-    });
-    if (senderPc !== pc || currentSessionId !== pcSessionId) {
-      return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
-    }
-    await pc.setLocalDescription(offer);
-    if (senderPc !== pc || currentSessionId !== pcSessionId) {
-      return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
-    }
-    await applyAllSenderTiers(videoSenders, safeIdx);
-    await waitForLocalIceGathering(pc, ICE_GATHER_WAIT_MS);
-    if (senderPc !== pc || currentSessionId !== pcSessionId) {
+    try {
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: false,
+        offerToReceiveVideo: false,
+      });
+      if (bridgeDisposed || senderPc !== pc || currentSessionId !== pcSessionId) {
+        return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+      }
+      await pc.setLocalDescription(offer);
+      if (bridgeDisposed || senderPc !== pc || currentSessionId !== pcSessionId) {
+        return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+      }
+      await applyAllSenderTiers(videoSenders, safeIdx);
+      if (bridgeDisposed || senderPc !== pc || currentSessionId !== pcSessionId) {
+        return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+      }
+      await waitForLocalIceGathering(pc, ICE_GATHER_WAIT_MS);
+      if (bridgeDisposed || senderPc !== pc || currentSessionId !== pcSessionId) {
+        return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
+      }
+    } catch {
+      if (senderPc === pc && currentSessionId === pcSessionId) {
+        closeVideoSender();
+      }
       return { active: false, index: 0, count: 0, label: '', mirrored: false, streams: [] };
     }
 
@@ -1256,6 +1832,7 @@
       index: safeIdx,
       count: streamsMeta.length,
       label: activeMeta.label,
+      isOwn: Boolean(activeMeta.isOwn),
       mirrored: activeMeta.mirrored,
       streams: streamsMeta,
       width: prepared[safeIdx].peer.width,
@@ -1264,13 +1841,18 @@
   }
 
   async function setAnswer(answer) {
-    if (!senderPc || !answer) return false;
+    if (bridgeDisposed || !senderPc || !answer) return false;
     if (answer.sessionId !== undefined && answer.sessionId !== currentSessionId) {
       return false;
     }
-    await senderPc.setRemoteDescription(
+    const pc = senderPc;
+    const pcSessionId = currentSessionId;
+    await pc.setRemoteDescription(
       new RTCSessionDescription({ type: answer.type, sdp: answer.sdp })
     );
+    if (bridgeDisposed || senderPc !== pc || currentSessionId !== pcSessionId) {
+      return false;
+    }
     const tierIdx = activeTierIndex >= 0 ? activeTierIndex : 0;
     await applyAllSenderTiers(videoSenders, tierIdx);
     return true;
@@ -1336,9 +1918,156 @@
     };
   }
 
-  function getState() {
-    const disconnectOnly = getCachedButtons(false);
-    const inCall = Boolean(disconnectOnly.disconnect);
+  function isSameState(a, b) {
+    if (!a || !b) return false;
+    return (
+      a.inCall === b.inCall &&
+      a.channelName === b.channelName &&
+      a.muted === b.muted &&
+      a.deafened === b.deafened &&
+      a.cameraOn === b.cameraOn &&
+      a.hasCameraButton === b.hasCameraButton &&
+      a.screenSharing === b.screenSharing &&
+      a.hasScreenShareButton === b.hasScreenShareButton &&
+      a.visibleVideoCount === b.visibleVideoCount &&
+      a.videoSignature === b.videoSignature &&
+      a.senderActive === b.senderActive &&
+      a.myPingMs === b.myPingMs &&
+      a.myPingLevel === b.myPingLevel &&
+      a.connectedAt === b.connectedAt
+    );
+  }
+
+  function finalizeState(nextState, sinceSeq) {
+    if (lastEmittedState && isSameState(lastEmittedState, nextState)) {
+      if (Number.isInteger(sinceSeq) && sinceSeq === stateSeq) {
+        return { unchanged: true, seq: stateSeq };
+      }
+      return { ...lastEmittedState, seq: stateSeq };
+    }
+    stateSeq += 1;
+    lastEmittedState = nextState;
+    return { ...nextState, seq: stateSeq };
+  }
+
+  function readVoiceChannelIdFromStore() {
+    if (!selectedChannelStoreRef) return undefined;
+    try {
+      const id = selectedChannelStoreRef.getVoiceChannelId();
+      if (id) {
+        voiceStoreConfirmedWorking = true;
+        idleDomVerifiedEmpty = false;
+      }
+      return id || null;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function readMuteState(btns) {
+    if (mediaEngineStoreRef && typeof mediaEngineStoreRef.isSelfMute === 'function') {
+      try {
+        return Boolean(mediaEngineStoreRef.isSelfMute());
+      } catch {
+        // fallback to button
+      }
+    }
+    return isButtonToggled(btns.mute);
+  }
+
+  function readDeafState(btns) {
+    if (mediaEngineStoreRef && typeof mediaEngineStoreRef.isSelfDeaf === 'function') {
+      try {
+        return Boolean(mediaEngineStoreRef.isSelfDeaf());
+      } catch {
+        // fallback to button
+      }
+    }
+    return isButtonToggled(btns.deafen);
+  }
+
+  function readCameraState(btns) {
+    if (mediaEngineStoreRef && typeof mediaEngineStoreRef.isVideoEnabled === 'function') {
+      try {
+        return Boolean(mediaEngineStoreRef.isVideoEnabled());
+      } catch {
+        // fallback to button
+      }
+    }
+    return isCameraActive(btns.camera);
+  }
+
+  function buildIdleState() {
+    return {
+      inCall: false,
+      channelName: '',
+      muted: false,
+      deafened: false,
+      cameraOn: false,
+      hasCameraButton: false,
+      screenSharing: false,
+      hasScreenShareButton: false,
+      visibleVideoCount: 0,
+      videoSignature: '',
+      senderActive: false,
+      myPingMs: null,
+      myPingLevel: 'unknown',
+      connectedAt: null,
+    };
+  }
+
+  function getState(payload) {
+    const sinceSeq =
+      payload && typeof payload === 'object' && Number.isInteger(payload.sinceSeq)
+        ? payload.sinceSeq
+        : null;
+
+    ensureWebpackStores();
+    const storeVoiceChannelId = readVoiceChannelIdFromStore();
+    const cachedDisconnectValid = isCacheEntryValid(
+      buttonCache.disconnect,
+      SELECTORS.actionPatterns.disconnect
+    );
+
+    // O(1) idle fast-path when SelectedChannelStore confirms no active voice call
+    if (storeVoiceChannelId === null && !cachedDisconnectValid) {
+      const storeTrustworthy =
+        voiceStoreConfirmedWorking ||
+        (hasVoiceStoreListener && idleDomVerifiedEmpty && storeEpoch === verifiedIdleStoreEpoch);
+      if (storeTrustworthy) {
+        if (lastInCall) {
+          connectedAt = null;
+          cachedClickablePingEl = null;
+          preferredVideoKey = null;
+          closeVideoSender();
+          lastInCall = false;
+        }
+        return finalizeState(buildIdleState(), sinceSeq);
+      }
+    }
+
+    const now = Date.now();
+    const shouldCheckIdleDom =
+      cachedDisconnectValid ||
+      Boolean(storeVoiceChannelId) ||
+      !idleDomVerifiedEmpty ||
+      lastIdleDomScanAt === 0 ||
+      now - lastIdleDomScanAt >= IDLE_DOM_SCAN_TTL_MS;
+
+    let inCall = Boolean(cachedDisconnectValid || storeVoiceChannelId);
+    if (!inCall && shouldCheckIdleDom) {
+      lastIdleDomScanAt = now;
+      const disconnectOnly = getCachedButtons(false);
+      inCall = Boolean(disconnectOnly.disconnect);
+      if (!inCall && storeVoiceChannelId === null) {
+        idleDomVerifiedEmpty = true;
+        verifiedIdleStoreEpoch = storeEpoch;
+      } else if (inCall) {
+        idleDomVerifiedEmpty = false;
+      }
+    } else if (inCall) {
+      idleDomVerifiedEmpty = false;
+    }
 
     if (inCall && !lastInCall) {
       connectedAt = Date.now();
@@ -1351,21 +2080,7 @@
     lastInCall = inCall;
 
     if (!inCall) {
-      return {
-        inCall: false,
-        channelName: '',
-        muted: false,
-        deafened: false,
-        cameraOn: false,
-        hasCameraButton: false,
-        screenSharing: false,
-        hasScreenShareButton: false,
-        visibleVideoCount: 0,
-        videoSignature: '',
-        myPingMs: null,
-        myPingLevel: 'unknown',
-        connectedAt: null,
-      };
+      return finalizeState(buildIdleState(), sinceSeq);
     }
 
     const btns = getCachedButtons(true);
@@ -1374,22 +2089,27 @@
     const channelName = resolveCallDisplayName(btns.disconnect, identity, peers);
     const myPing = readMyPing(btns.disconnect);
     const videoSignature = peers.map((item) => getVideoKey(item.el)).join('|');
+    const storeSharing = isOwnScreenSharingFromStore();
 
-    return {
-      inCall: true,
-      channelName,
-      muted: isButtonToggled(btns.mute),
-      deafened: isButtonToggled(btns.deafen),
-      cameraOn: isCameraActive(btns.camera),
-      hasCameraButton: Boolean(btns.camera),
-      screenSharing: Boolean(btns.stopStream),
-      hasScreenShareButton: Boolean(btns.stopStream || btns.startStream),
-      visibleVideoCount: peers.length,
-      videoSignature,
-      myPingMs: myPing.ms,
-      myPingLevel: myPing.level,
-      connectedAt,
-    };
+    return finalizeState(
+      {
+        inCall: true,
+        channelName,
+        muted: readMuteState(btns),
+        deafened: readDeafState(btns),
+        cameraOn: readCameraState(btns),
+        hasCameraButton: Boolean(btns.camera),
+        screenSharing: storeSharing !== null ? storeSharing : Boolean(btns.stopStream),
+        hasScreenShareButton: Boolean(btns.stopStream || btns.startStream),
+        visibleVideoCount: peers.length,
+        videoSignature,
+        senderActive: isSenderConnectionHealthy(),
+        myPingMs: myPing.ms,
+        myPingLevel: myPing.level,
+        connectedAt,
+      },
+      sinceSeq
+    );
   }
 
   function handleAction(payload) {
@@ -1428,7 +2148,9 @@
   }
 
   function teardown() {
+    bridgeDisposed = true;
     preferredVideoKey = null;
+    detachStoreListeners();
     closeVideoSender();
     try {
       delete window.__DISCORD_MINIPLAYER_DISPATCH__;
@@ -1441,13 +2163,16 @@
 
   function dispatch(token, method, payload) {
     if (BRIDGE_TOKEN && token !== BRIDGE_TOKEN) return null;
+    if (bridgeDisposed && method !== 'teardown') return null;
     switch (method) {
       case 'getState':
-        return getState();
+        return getState(payload);
       case 'action':
         return handleAction(payload);
       case 'startVideo':
         return startVideo(payload);
+      case 'updateVideoTarget':
+        return updateVideoTarget(payload);
       case 'setAnswer':
         return setAnswer(payload);
       case 'addIce':
