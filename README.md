@@ -4,7 +4,7 @@
 
 # Discord Call Miniplayer
 
-**Pure Compact · Always-on-Top · Real-Time Native WebRTC · Hot-Reload · All Windows Virtual Desktops**
+**Answer calls, stay on video, and control Discord from anywhere — without ever Alt-Tabbing.**
 
 [![Release](https://img.shields.io/github/v/release/amrudzr/discord-call-miniplayer?style=for-the-badge&color=5865F2)](https://github.com/amrudzr/discord-call-miniplayer/releases)
 [![Downloads](https://img.shields.io/github/downloads/amrudzr/discord-call-miniplayer/total?style=for-the-badge&color=23a55a&label=Downloads)](https://github.com/amrudzr/discord-call-miniplayer/releases)
@@ -12,36 +12,34 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/amrudzr/discord-call-miniplayer/ci.yml?style=for-the-badge&label=CI)](https://github.com/amrudzr/discord-call-miniplayer/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-23a55a?style=for-the-badge)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows)](https://github.com/amrudzr/discord-call-miniplayer)
-[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-informational?style=for-the-badge)](#fitur-utama)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-informational?style=for-the-badge)](#why-discord-call-miniplayer)
 
-*Miniplayer Picture-in-Picture (PiP) **pure compact** untuk **Discord Desktop (Windows)** — selalu di atas semua jendela, mengikuti Virtual Desktop, hemat memori, dan bisa diperbarui tanpa restart Discord.*
+*A pure compact, always-on-top Picture-in-Picture (PiP) call companion for **Discord Desktop (Windows)** — follows every Virtual Desktop, uses zero external dependencies, and updates live without restarting Discord.*
 
 </div>
 
 ---
 
 <div align="center">
-  <img src="docs/assets/demo.gif" alt="" width="680" />
+  <img src="docs/assets/demo.gif" alt="Discord Call Miniplayer live demo" width="680" />
 </div>
 
 ---
 
-## Instalasi
+## Quick Install (1 Line in PowerShell)
 
-### Cara Cepat (1 Baris di PowerShell)
-
-Buka **PowerShell** (Windows 10 / 11) dan jalankan:
+Open **PowerShell** on Windows 10 or 11 and run:
 
 ```powershell
 irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/install.ps1 | iex
 ```
 
-Setelah instalasi pertama selesai, **Quit penuh Discord dari System Tray** (klik kanan ikon Discord di pojok kanan bawah > *Quit Discord*), lalu buka kembali. Miniplayer akan muncul otomatis saat Anda bergabung ke *Voice* / *Video Call*.
+After the first install, **fully quit Discord from the System Tray** (right-click the Discord icon > *Quit Discord*) and reopen it. From then on, future updates apply live in ~1 second with **no restart required**.
 
-> **Prasyarat:** Windows 10/11, Discord Desktop (`Discord`, `PTB`, atau `Canary` — bukan versi Web/Microsoft Store), dan Node.js ≥ 18 (`winget install OpenJS.NodeJS.LTS`).
+> **Requirements:** Windows 10/11, Discord Desktop (`Discord`, `PTB`, or `Canary` — not Web or Microsoft Store), and Node.js >= 18 (`winget install OpenJS.NodeJS.LTS`).
 
 <details>
-<summary><b>Instalasi Manual (Git / ZIP Release)</b></summary>
+<summary><b>Manual Install (Git or Release ZIP)</b></summary>
 
 **Via Git:**
 
@@ -52,106 +50,106 @@ npm run inject
 npm run status
 ```
 
-**Via ZIP Release:**
-1. Unduh arsip `.zip` terbaru di halaman [Releases](https://github.com/amrudzr/discord-call-miniplayer/releases/latest).
-2. Ekstrak folder, buka PowerShell di dalam folder tersebut, lalu jalankan:
+**Via Release ZIP:**
+1. Download the latest `.zip` archive from [Releases](https://github.com/amrudzr/discord-call-miniplayer/releases/latest).
+2. Extract the folder, open PowerShell inside it, and run:
    ```powershell
    npm run inject
    ```
-3. Quit penuh Discord dari System Tray, lalu buka kembali.
+3. Fully quit Discord from the System Tray, then reopen it.
 
 </details>
 
 ---
 
-## Fitur Utama
+## Why Discord Call Miniplayer?
 
-- **Pure Compact Mode**: Ukuran awal paling ringkas (**`220×184`** video, **`220×78`** audio-only), opacity default **100% solid**, dan tetap bisa di-resize `220–720px` lewat pojok kanan bawah `⌟` (klik 2× untuk reset).
-- **Top Bar Bersih & Audio Rotator**: Tombol drag titik tiga (`⋯`) di tengah atas sejajar dengan **`[⚙ Setting]` · `[↗ Buka Discord]` · `[✕ Close]`** (`22×22px`); di mode audio-only, indikator ping + durasi **`[📶 08:23]`** dan nama user/channel bergantian halus (*crossfade*) di pojok kiri atas tanpa badge pembungkus.
-- **4 Tombol Utama + Dropdown `⋮`**: **`[🎤 Mute]`**, **`[🎧 Deafen]`**, **`[⋮ More]`** (`Cam`, `Share`, `Video`) dan **`[📞 Leave]`** memakai palet warna asli Discord (merah transparan saat muted/deafened).
-- **Identitas Video & Nickname Akurat**:
-  - Memprioritaskan **Nickname** teman/server (`RelationshipStore` / `GuildMemberStore`), lalu display name/username.
-  - Menampilkan **username Anda sendiri** saat berpindah ke kamera sendiri dan nama lawan pada stream lawan, sedangkan Share Screen lokal otomatis dikecualikan.
-  - **Pill ping & timer (`[📶 08:23]`) ultra-transparan** di pojok kanan bawah video dengan tooltip CSS instan `My Ping: XX ms`.
-  - Chevron **`‹` / `›`** muncul saat hover jika ada `>1` stream video.
-- **Hot-Reload Tanpa Restart Discord**: Mulai **v2.4.0**, update ekstensi berikutnya otomatis aktif dalam ~1 detik tanpa memutus panggilan.
-- **Always-on-Top & All Windows Virtual Desktops**: Menggunakan helper COM native compiled C# (`pin-helper-<hash>.exe`) dengan `IVirtualDesktopPinnedApps` agar tetap ikut berpindah saat menekan `Win + Ctrl + Left/Right`.
-- **Settings & Shortcuts Drawer (`⚙`) Bergaya Discord**: Kartu pengaturan dengan slider **Opacity** (`30%–100%`) custom, toggle switch **All Desktops**, dan **8 Custom Global Shortcuts** terkelompok (7 shortcut call hanya aktif selama sedang di dalam call; `Ctrl+Shift+M` aktif sepanjang waktu).
-- **Aman & Hemat Resource**: `sandbox: true`, strict CSP, IPC sender guard, token-guarded bridge, O(1) idle fast-path Flux store, single-active WebRTC encoder (`active: false` standby), adaptive 30/60 fps, dynamic `backgroundThrottling`, lazy window destroy (`3s` idle / `15s` hidden), serta perbaikan drag Windows DPI scaling (`setBounds`).
+Discord's built-in pop-out window gets buried behind full-screen apps, disappears when you switch Virtual Desktops, and forces you to Alt-Tab every time someone calls. **Discord Call Miniplayer** fixes all three in a native-feeling overlay built for minimal resource usage.
 
----
+### Key Features
 
-## Default Global Shortcuts
-
-Semua shortcut bisa diubah langsung dari menu **`⚙`** di dalam miniplayer tanpa perlu restart Discord:
-
-| Aksi | Default Shortcut |
-| :--- | :--- |
-| **Toggle Miniplayer** | `Ctrl+Shift+M` |
-| **Mute / Unmute** | `Ctrl+Alt+M` |
-| **Deafen / Undeafen** | `Ctrl+Alt+D` |
-| **Turn On / Off Camera** | `Ctrl+Alt+V` |
-| **Share Screen / Stop** | `Ctrl+Alt+G` |
-| **Show / Hide Video Panel** | `Ctrl+Alt+H` |
-| **Switch Video Feed** | `Ctrl+Alt+Right` |
-| **Leave Call** | `Ctrl+Alt+L` |
+- **Answer Calls Without Opening Discord** *(New in v2.6.0)*
+  Automatically pops up without stealing focus (`showInactive`) whenever someone calls you — **both while ringing and after the ring stops while they're still waiting in the DM**, even if you're viewing Friends or another server. Answer with **Voice**, answer with **Video**, or **Decline** in one click, with instant visual feedback and double-click protection.
+- **Ultra-Fast Background Join** *(New in v2.6.0)*
+  Temporarily unthrottles Chromium's background renderer before clicking Join, pairs coalesced `MutationObserver` watchers with a `35ms`/`100ms` join-burst poll, and caches targets in `O(1)` — cutting DM-to-Join reaction time from `150–1,000 ms` down to **`~41 ms`** and in-call transition down to **`~135 ms`**.
+- **Pure Compact PiP (`220×184` Video · `220×78` Audio)**
+  Launches at its tightest footprint with **100% solid** default opacity and resizes smoothly from `220px` to `720px` via the bottom-right grip (double-click to reset). In audio-only mode, ping & call duration (`📶 08:23`) crossfade smoothly with the peer/channel name in the top-left corner.
+- **Discord-Native Controls & Icon-Only Media Drawer (`⋮`)**
+  Authentic Discord color states for **Mute**, **Deafen**, **Leave**, and the compact **`⋮` media card** (**Camera**, **Screen Share**, and **Video Panel** toggle) — translucent red when muted/deafened and translucent green when camera or screen share is active.
+- **Nickname-First Video & Multi-Stream Switcher**
+  Prioritizes Friend and Server **Nicknames** (`RelationshipStore` / `GuildMemberStore`), displays your own name when viewing your camera, excludes local screen share, shows hover chevrons **`‹` / `›`** for multiple peers, and keeps an ultra-transparent ping + timer overlay with an instant `My Ping: XX ms` CSS tooltip.
+- **Always-on-Top Across All Windows Virtual Desktops**
+  Powered by a compiled native C# COM helper (`IVirtualDesktopPinnedApps`) so the miniplayer stays pinned as you switch desktops with `Win + Ctrl + Left/Right`.
+- **Zero-Restart Hot-Reload**
+  Update straight from PowerShell or `npm run reload` — changes apply live in ~1 second without dropping your call.
+- **Built for Performance, Privacy & Minimal RAM**
+  | Metric | Result |
+  | :--- | :--- |
+  | Runtime npm dependencies | **`0`** |
+  | Idle DOM queries (Flux fast-path) | **`0`** |
+  | Background DM-to-Join click reaction | **`~41 ms`** |
+  | Miniplayer renderer when idle | **Destroyed after `3s`** (`~0 MB` RAM; `15s` when manually hidden) |
+  | Video transport | **Local WebRTC loopback** (`iceServers: []`, single-active adaptive 30/60 fps) |
+  | Automated test suite | **`34 / 34` passing** |
 
 ---
 
-## Update (Pembaruan)
+## Update
 
-### Update Otomatis (Hot-Reload Tanpa Restart Discord)
+Update live in ~1 second **without restarting Discord** (on v2.4.0+):
 
 ```powershell
-# Pengguna umum (1 baris di PowerShell)
+# Standard install (1 line in PowerShell)
 irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/install.ps1 | iex
 
-# Instalasi lokal / developer
+# Local / developer install
 git pull; npm run reload
 ```
 
-> **Catatan:**
-> - **Migrasi dari ≤ v2.3.1:** Diperlukan **1× restart penuh Discord terakhir** agar supervisor hot-reload aktif.
-> - **Setelah Discord Auto-Update:** Jika pembaruan Discord menimpa modul inti (`discord_desktop_core`), jalankan ulang perintah `install.ps1` di atas (atau `npm run inject`), lalu Quit penuh & buka kembali Discord.
+> **Note:** After a major Discord auto-update replaces `discord_desktop_core`, re-run the 1-line install command above (or `npm run inject`), then fully quit and reopen Discord once.
 
 ---
 
-## Delete / Uninstall (Penghapusan)
+## Uninstall
 
-### Hapus 1 Baris di PowerShell
-
-Menghapus ekstensi sepenuhnya, mengembalikan file `index.js` asli Discord dari backup (`.bak`), dan menghapus folder `%LOCALAPPDATA%\discord-call-miniplayer`:
+Remove the extension completely, restore Discord's original `index.js` from backup (`.bak`), and delete `%LOCALAPPDATA%\discord-call-miniplayer`:
 
 ```powershell
 irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/uninstall.ps1 | iex
 ```
 
-### Hapus Manual (CLI)
-
-Dari dalam folder repositori lokal:
+From a local clone:
 
 ```powershell
 npm run uninject
 ```
 
-### Hapus Total Konfigurasi (Opsional)
-
-Jika ingin ikut menghapus seluruh posisi jendela, ukuran, opacity, dan shortcut yang tersimpan:
+*(Optional)* Remove saved window position, size, and opacity settings:
 
 ```powershell
 Remove-Item -Path "$env:APPDATA\discord-call-miniplayer" -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
-Setelah uninstall, **Quit penuh Discord dari System Tray** lalu buka kembali untuk menerapkan.
+Fully quit Discord from the System Tray and reopen it to finish removing the extension.
 
 ---
 
-## Troubleshooting
+## Safe, Local & Reversible
 
 <details>
-<summary><b>Miniplayer belum muncul setelah install?</b></summary>
+<summary><b>Will this modify Discord binaries or touch my account?</b></summary>
 
-Pastikan Anda sudah melakukan **Quit penuh** (klik kanan ikon Discord di System Tray > *Quit Discord*, bukan sekadar menekan tombol `X`), lalu buka Discord kembali. Cek status injeksi dengan:
+- **No binary patching:** The installer only adds a small bootstrap loader to `discord_desktop_core/index.js`, never modifies `core.asar`, and always saves an `index.js.bak` backup.
+- **100% local & sandboxed:** Runs strictly on your machine with `sandbox: true`, strict Content-Security-Policy, IPC sender guards, token-guarded bridge calls, zero outbound network requests, and zero token scraping.
+- **Fully reversible:** One PowerShell command restores the original file and cleans up the install folder.
+- Because any client extension runs outside the official Discord Desktop app, please use it at your own discretion.
+
+</details>
+
+<details>
+<summary><b>Miniplayer didn't appear after installing?</b></summary>
+
+Make sure you **fully quit Discord** (right-click the Discord icon in the System Tray > *Quit Discord*, not just closing the window with `X`), then reopen it. Check injection status with:
 
 ```powershell
 cd "$env:LOCALAPPDATA\discord-call-miniplayer"
@@ -161,27 +159,18 @@ npm run status
 </details>
 
 <details>
-<summary><b>Apakah aman terhadap pembaruan & akun Discord?</b></summary>
+<summary><b>How do I reset saved window position, size, or opacity?</b></summary>
 
-- Ekstensi hanya menyisipkan loader bootstrap di `discord_desktop_core/index.js` tanpa memodifikasi binary `core.asar` dan selalu menyimpan cadangan `index.js.bak`.
-- Seluruh proses berjalan **100% lokal** di PC Anda — tidak ada permintaan API ilegal, token scraping, ataupun komunikasi jaringan keluar.
-- Meski demikian, secara teknis segala bentuk modifikasi client berada di luar client resmi Discord; gunakan atas pertimbangan pribadi Anda.
-
-</details>
-
-<details>
-<summary><b>Ingin mereset posisi, ukuran, atau shortcut ke bawaan?</b></summary>
-
-Hapus file konfigurasi di `%APPDATA%\discord-call-miniplayer\config.json` (atau klik **Reset** di dalam menu **`⚙`** khusus untuk shortcut), lalu tekan `Ctrl+Shift+M` atau buka ulang Discord.
+Delete `%APPDATA%\discord-call-miniplayer\config.json` and reopen Discord (or double-click the bottom-right resize grip to reset size only).
 
 </details>
 
 ---
 
-## Kontribusi
+## Contributing
 
-Kontribusi, laporan bug, dan saran fitur sangat disambut! Lihat [CHANGELOG.md](CHANGELOG.md), baca panduan di [CONTRIBUTING.md](CONTRIBUTING.md), atau buka [Issues](https://github.com/amrudzr/discord-call-miniplayer/issues).
+Bug reports, feature ideas, and pull requests are welcome! See [CHANGELOG.md](CHANGELOG.md), read [CONTRIBUTING.md](CONTRIBUTING.md), or open an [Issue](https://github.com/amrudzr/discord-call-miniplayer/issues).
 
-## Lisensi
+## License
 
-Dirilis di bawah lisensi [MIT](LICENSE).
+Released under the [MIT License](LICENSE).

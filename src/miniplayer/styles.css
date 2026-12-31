@@ -1,3 +1,20 @@
+:root {
+  --bg-shell: #1e1f22;
+  --bg-card: #2b2d31;
+  --bg-recessed: #111214;
+  --bg-hover: #35373c;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text-primary: #f2f3f5;
+  --text-secondary: #dbdee1;
+  --text-muted: #b5bac1;
+  --accent-brand: #5865f2;
+  --accent-brand-hover: #4752c4;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -58,8 +75,42 @@ body {
   display: flex;
   align-items: center;
   justify-self: start;
+  gap: 5px;
   width: 100%;
   min-width: 0;
+}
+
+.incoming-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #23a55a;
+  flex-shrink: 0;
+}
+
+.shell.incoming-ringing .incoming-dot {
+  animation: incomingPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes incomingPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.shell.incoming-call:not(.in-call) .rotator-ping {
+  animation: none !important;
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+.shell.incoming-call:not(.in-call) .rotator-name {
+  animation: none !important;
+  opacity: 1 !important;
+  pointer-events: auto;
 }
 
 .audio-top-rotator {
@@ -537,24 +588,50 @@ body {
 .action-btn.is-off .icon-on { display: none; }
 .action-btn.is-off .icon-off { display: block; }
 
-.action-btn.active-danger {
+.action-btn.active-danger,
+.more-card .action-btn.active-danger {
   background: rgba(218, 55, 60, 0.22);
   color: #f2777a;
 }
 
-.action-btn.active-danger:hover {
+.action-btn.active-danger:hover,
+.more-card .action-btn.active-danger:hover {
   background: rgba(218, 55, 60, 0.34);
   color: #ffffff;
 }
 
-.action-btn.active-good {
-  background: #248046;
-  color: #ffffff;
+.action-btn.active-good,
+.more-card .action-btn.active-good {
+  background: rgba(35, 165, 90, 0.22);
+  color: #4ee48a;
   border: none;
 }
 
-.action-btn.active-good:hover {
-  background: #1a6334;
+.action-btn.active-good:hover,
+.more-card .action-btn.active-good:hover {
+  background: rgba(35, 165, 90, 0.34);
+  color: #ffffff;
+}
+
+.action-btn.accept-solid {
+  background: #23a55a;
+  color: #ffffff;
+}
+
+.action-btn.accept-solid:hover {
+  background: #1a7f42;
+  color: #ffffff;
+}
+
+.action-btn.joining {
+  opacity: 0.72;
+  cursor: wait;
+  transform: scale(0.97);
+}
+
+.action-btn:disabled {
+  cursor: wait;
+  opacity: 0.58;
 }
 
 .action-btn.danger {
@@ -567,27 +644,34 @@ body {
   color: #ffffff;
 }
 
+/* Shared Surface Card Pattern (reused across More & Settings drawers) */
+.surface-card {
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
 /* Vertical 3-Dots (⋮) Media Dropdown Drawer */
 .more-drawer {
   display: flex;
-  align-items: center;
-  gap: 5px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-direction: column;
   flex-shrink: 0;
 }
 
-.drawer-action-btn {
-  height: 30px;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 0 6px;
-  border-radius: 8px;
+.more-card {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
 }
 
-.drawer-action-btn svg {
-  width: 14px;
-  height: 14px;
+.more-card .action-btn {
+  background: var(--bg-shell);
+}
+
+.more-card .action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 /* Unified Settings + Global Shortcuts Drawer */
@@ -595,9 +679,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 7px;
+  padding-top: 2px;
   padding-bottom: 13px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
 }
 
@@ -606,9 +689,6 @@ body {
   flex-direction: column;
   gap: 6px;
   padding: 6px 8px;
-  border-radius: 8px;
-  background: #2b2d31;
-  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .setting-row {

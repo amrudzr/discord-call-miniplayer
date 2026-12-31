@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,6 +15,7 @@
     <!-- Pure Compact Top Bar: [Ping+Timer ⇄ Name] | Center 3-Dots | [Setting] [Focus] [Close] -->
     <div class="top-drag-bar">
       <div class="top-bar-left">
+        <span id="incomingDot" class="incoming-dot hidden" aria-hidden="true"></span>
         <div class="audio-top-rotator">
           <div class="status-pill audio-status-pill rotator-item rotator-ping">
             <div id="audioMyPingWrap" class="wifi-badge audio-ping-badge unknown" data-tooltip="My Ping: --" aria-label="My Ping">
@@ -30,7 +31,7 @@
         </div>
       </div>
 
-      <button id="btnDragHandle" class="drag-handle-btn" title="Tahan &amp; geser untuk memindahkan miniplayer" aria-label="Geser window">
+      <button id="btnDragHandle" class="drag-handle-btn" title="Hold and drag to move miniplayer" aria-label="Drag window">
         <svg viewBox="0 0 24 8" aria-hidden="true">
           <circle cx="5" cy="4" r="2"/>
           <circle cx="12" cy="4" r="2"/>
@@ -39,17 +40,17 @@
       </button>
 
       <div class="top-bar-actions">
-        <button id="btnSettings" class="top-action-btn" title="Pengaturan &amp; Shortcuts" aria-label="Pengaturan &amp; Shortcuts">
+        <button id="btnSettings" class="top-action-btn" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
           </svg>
         </button>
-        <button id="btnFocus" class="top-action-btn" title="Buka Discord" aria-label="Buka Discord">
+        <button id="btnFocus" class="top-action-btn" title="Open Discord" aria-label="Open Discord">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M14 3h7v7h-2V6.41l-9.29 9.3-1.42-1.42 9.3-9.29H14V3zM5 5h6v2H7v10h10v-4h2v6H5V5z"/>
           </svg>
         </button>
-        <button id="btnHide" class="top-action-btn close" title="Sembunyikan miniplayer" aria-label="Sembunyikan miniplayer">
+        <button id="btnHide" class="top-action-btn close" title="Hide miniplayer" aria-label="Hide miniplayer">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
           </svg>
@@ -66,8 +67,8 @@
       <div id="videoUserLabel" class="video-user-label hidden"></div>
 
       <!-- Thin floating edge chevrons (hover + >1 remote video only) -->
-      <button id="btnPrevVideo" class="video-chevron prev hidden" title="Video sebelumnya" aria-label="Video sebelumnya">&#8249;</button>
-      <button id="btnNextVideo" class="video-chevron next hidden" title="Video berikutnya" aria-label="Video berikutnya">&#8250;</button>
+      <button id="btnPrevVideo" class="video-chevron prev hidden" title="Previous video" aria-label="Previous video">&#8249;</button>
+      <button id="btnNextVideo" class="video-chevron next hidden" title="Next video" aria-label="Next video">&#8250;</button>
 
       <!-- Ultra-transparent Single Connection (My Ping) + Call Timer in bottom-right corner -->
       <div class="status-pill video-status-pill">
@@ -83,7 +84,7 @@
     </div>
 
     <!-- Primary Controls Row: Mute | Deafen | More (⋮) | Leave -->
-    <div class="controls-row">
+    <div id="controlsRow" class="controls-row">
       <button id="btnMute" class="action-btn" title="Mute / Unmute" aria-label="Mute / Unmute">
         <svg class="icon-on" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/>
@@ -102,7 +103,7 @@
         </svg>
       </button>
 
-      <button id="btnMore" class="action-btn more-btn" title="Camera, Share Screen &amp; Video Panel" aria-label="Opsi media lainnya">
+      <button id="btnMore" class="action-btn more-btn" title="Camera, Share Screen &amp; Video Panel" aria-label="More media options">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="5" r="2"/>
           <circle cx="12" cy="12" r="2"/>
@@ -118,39 +119,59 @@
       </button>
     </div>
 
-    <!-- Vertical 3-Dots (⋮) Media Dropdown Drawer -->
-    <div id="moreDrawer" class="more-drawer hidden">
-      <button id="btnCamera" class="action-btn drawer-action-btn" title="Turn On / Off Camera" aria-label="Turn On / Off Camera">
-        <svg class="icon-on" viewBox="0 0 24 24" aria-hidden="true">
+    <!-- Incoming Call Controls Row: Accept Voice | Accept Video | Decline -->
+    <div id="incomingControlsRow" class="controls-row hidden">
+      <button id="btnAcceptCall" class="action-btn accept-solid" title="Accept Call" aria-label="Accept Call">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/>
+        </svg>
+      </button>
+
+      <button id="btnAcceptCallVideo" class="action-btn active-good" title="Accept with Video" aria-label="Accept with Video">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
         </svg>
-        <svg class="icon-off" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z"/>
-        </svg>
-        <span>Cam</span>
       </button>
 
-      <button id="btnScreenShare" class="action-btn drawer-action-btn" title="Share Screen / Stop Streaming" aria-label="Share Screen / Stop Streaming">
+      <button id="btnDeclineCall" class="action-btn danger" title="Decline Call" aria-label="Decline Call">
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M20 18c1.1 0 1.99-.9 1.99-2L22 6a2 2 0 0 0-2-2H4c-1.11 0-2 .89-2 2v10a2 2 0 0 0 2 2H0v2h24v-2h-4zm-7-3.53v-2.19c-2.78 0-4.61.85-6 2.72.56-2.67 2.11-5.33 6-5.87V7l4 3.73-4 3.74z"/>
+          <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.996.996 0 0 1 0-1.41C3.34 8.77 7.46 7 12 7s8.66 1.77 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.1-.7-.28a11.27 11.27 0 0 0-2.66-1.85.996.996 0 0 1-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/>
         </svg>
-        <span>Share</span>
       </button>
+    </div>
 
-      <button id="btnVideoPanel" class="action-btn drawer-action-btn" title="Show / Hide Video Panel" aria-label="Show / Hide Video Panel">
-        <svg class="icon-on" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>
-        </svg>
-        <svg class="icon-off" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46A11.804 11.804 0 0 0 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27z"/>
-        </svg>
-        <span>Video</span>
-      </button>
+    <!-- Vertical 3-Dots (⋮) Media Dropdown Drawer -->
+    <div id="moreDrawer" class="more-drawer hidden">
+      <div class="surface-card more-card">
+        <button id="btnCamera" class="action-btn" title="Turn On / Off Camera" aria-label="Turn On / Off Camera">
+          <svg class="icon-on" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
+          </svg>
+          <svg class="icon-off" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z"/>
+          </svg>
+        </button>
+
+        <button id="btnScreenShare" class="action-btn" title="Share Screen / Stop Streaming" aria-label="Share Screen / Stop Streaming">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 18c1.1 0 1.99-.9 1.99-2L22 6a2 2 0 0 0-2-2H4c-1.11 0-2 .89-2 2v10a2 2 0 0 0 2 2H0v2h24v-2h-4zm-7-3.53v-2.19c-2.78 0-4.61.85-6 2.72.56-2.67 2.11-5.33 6-5.87V7l4 3.73-4 3.74z"/>
+          </svg>
+        </button>
+
+        <button id="btnVideoPanel" class="action-btn" title="Show / Hide Video Panel" aria-label="Show / Hide Video Panel">
+          <svg class="icon-on" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>
+          </svg>
+          <svg class="icon-off" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46A11.804 11.804 0 0 0 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27z"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
     <!-- Unified Settings + Global Shortcuts Drawer -->
     <div id="settingsDrawer" class="settings-drawer hidden">
-      <div class="settings-card">
+      <div class="surface-card settings-card">
         <div class="setting-row">
           <label class="setting-label" for="opacitySlider">Opacity</label>
           <div class="opacity-control">
@@ -199,7 +220,7 @@
     </div>
 
     <!-- Bottom-Right Corner Resize Handle -->
-    <div id="resizeHandle" class="resize-handle" title="Tarik untuk ubah ukuran · Klik 2x untuk reset" aria-label="Ubah ukuran miniplayer">
+    <div id="resizeHandle" class="resize-handle" title="Drag to resize · Double-click to reset" aria-label="Resize miniplayer">
       <svg viewBox="0 0 12 12" aria-hidden="true">
         <path d="M11 3L3 11M11 7L7 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
       </svg>

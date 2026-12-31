@@ -46,15 +46,15 @@
 
   # Validate repository/branch/path inputs against injection or accidental deletion
   if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
-    Write-Err "Format DMP_REPO tidak valid: '$Repo'. Gunakan format 'owner/repo'."
+    Write-Err "Invalid DMP_REPO format: '$Repo'. Expected 'owner/repo'."
     return
   }
   if (($Branch -notmatch '^[A-Za-z0-9_./-]+$') -or ($Branch -match '\.\.')) {
-    Write-Err "Format DMP_BRANCH tidak valid: '$Branch'."
+    Write-Err "Invalid DMP_BRANCH format: '$Branch'."
     return
   }
   if (-not (Test-SafeInstallDir $InstallDir)) {
-    Write-Err "DMP_INSTALL_DIR tidak aman untuk digunakan: '$InstallDir'."
+    Write-Err "Unsafe DMP_INSTALL_DIR path: '$InstallDir'."
     return
   }
 
@@ -67,19 +67,19 @@
   # 1. Verify Node.js >= 18
   $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
   if (-not $nodeCmd) {
-    Write-Err "Node.js tidak ditemukan. Install terlebih dahulu dengan:"
+    Write-Err "Node.js not found. Please install Node.js LTS first:"
     Write-Host "  winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
-    Write-Host "Lalu tutup & buka kembali terminal, kemudian jalankan ulang installer ini."
+    Write-Host "Then reopen your terminal and re-run this installer."
     return
   }
 
   $nodeVerRaw = (& node -v).Trim().TrimStart('v')
   $nodeMajor = [int]($nodeVerRaw.Split('.')[0])
   if ($nodeMajor -lt 18) {
-    Write-Err "Node.js versi $nodeVerRaw terdeteksi. Diperlukan Node.js >= 18."
+    Write-Err "Detected Node.js v$nodeVerRaw. Node.js >= 18 is required."
     return
   }
-  Write-Ok "Node.js v$nodeVerRaw terdeteksi."
+  Write-Ok "Detected Node.js v$nodeVerRaw."
 
   # 2. Verify Discord Desktop exists locally
   $discordChannels = @("Discord", "DiscordPTB", "DiscordCanary")
@@ -91,8 +91,8 @@
     }
   }
   if (-not $foundDiscord) {
-    Write-Warn "Folder instalasi Discord Desktop tidak ditemukan di $env:LOCALAPPDATA."
-    Write-Warn "Pastikan Discord Desktop sudah terpasang (bukan versi Web/Microsoft Store)."
+    Write-Warn "Discord Desktop installation folder not found in $env:LOCALAPPDATA."
+    Write-Warn "Make sure Discord Desktop is installed (not Web or Microsoft Store)."
     return
   }
 
@@ -102,30 +102,30 @@
   $zipUrl = "https://github.com/$Repo/archive/refs/heads/$Branch.zip"
 
   if ($gitCmd -and (Test-Path (Join-Path $InstallDir ".git"))) {
-    Write-Info "Instalasi lama terdeteksi. Memperbarui via git pull..."
+    Write-Info "Existing installation detected. Updating via git pull..."
     Push-Location $InstallDir
     try {
       & git pull --ff-only origin $Branch
       if ($LASTEXITCODE -ne 0) {
-        throw "git pull gagal (exit code $LASTEXITCODE)."
+        throw "git pull failed (exit code $LASTEXITCODE)."
       }
     } finally {
       Pop-Location
     }
-    Write-Ok "Repository berhasil diperbarui."
+    Write-Ok "Repository updated."
   } elseif ($gitCmd) {
     if (Test-Path $InstallDir) {
-      Write-Info "Membersihkan folder lama $InstallDir..."
+      Write-Info "Cleaning previous folder $InstallDir..."
       Remove-Item -Path $InstallDir -Recurse -Force
     }
-    Write-Info "Meng-clone repository via git..."
+    Write-Info "Cloning repository via git..."
     & git clone --depth 1 --branch $Branch $repoUrl $InstallDir
     if ($LASTEXITCODE -ne 0) {
-      throw "git clone gagal (exit code $LASTEXITCODE)."
+      throw "git clone failed (exit code $LASTEXITCODE)."
     }
-    Write-Ok "Repository berhasil di-clone."
+    Write-Ok "Repository cloned."
   } else {
-    Write-Info "Git tidak tersedia - mengunduh arsip ZIP dari GitHub..."
+    Write-Info "Git not available - downloading ZIP archive from GitHub..."
     $tmpZip = Join-Path $env:TEMP ("discord-call-miniplayer-" + [Guid]::NewGuid().ToString("N") + ".zip")
     $tmpExtract = Join-Path $env:TEMP ("discord-call-miniplayer-" + [Guid]::NewGuid().ToString("N"))
 
@@ -136,7 +136,7 @@
 
       $extractedRoot = Get-ChildItem -Path $tmpExtract -Directory | Select-Object -First 1
       if (-not $extractedRoot) {
-        throw "Isi arsip ZIP kosong atau tidak valid."
+        throw "Downloaded ZIP archive is empty or invalid."
       }
 
       if (Test-Path $InstallDir) {
@@ -144,7 +144,7 @@
       }
       New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
       Copy-Item -Path (Join-Path $extractedRoot.FullName "*") -Destination $InstallDir -Recurse -Force
-      Write-Ok "Repository berhasil diunduh dan diekstrak."
+      Write-Ok "Repository downloaded and extracted."
     } finally {
       if (Test-Path $tmpZip) { Remove-Item -Path $tmpZip -Force -ErrorAction SilentlyContinue }
       if (Test-Path $tmpExtract) { Remove-Item -Path $tmpExtract -Recurse -Force -ErrorAction SilentlyContinue }
@@ -152,13 +152,13 @@
   }
 
   # 4. Inject into Discord Desktop & attempt live Hot-Reload
-  Write-Info "Menyuntikkan Discord Call Miniplayer ke Discord Desktop..."
+  Write-Info "Injecting Discord Call Miniplayer into Discord Desktop..."
   $hotReloaded = $false
   Push-Location $InstallDir
   try {
     & node "scripts/injector.js" inject
     if ($LASTEXITCODE -ne 0) {
-      throw "Injeksi gagal (exit code $LASTEXITCODE)."
+      throw "Injection failed (exit code $LASTEXITCODE)."
     }
     Write-Host ""
     & node "scripts/injector.js" status
@@ -175,13 +175,13 @@
 
   Write-Host ""
   if ($hotReloaded) {
-    Write-Ok "Update selesai dan langsung diterapkan lewat Hot-Reload (tanpa restart Discord)!"
+    Write-Ok "Update complete and applied live via Hot-Reload (no Discord restart needed)!"
   } else {
-    Write-Ok "Instalasi selesai!"
-    Write-Host "Langkah terakhir: Quit penuh Discord dari System Tray (pojok kanan bawah), lalu buka kembali." -ForegroundColor Yellow
-    Write-Host "(Mulai v2.4.0 ke atas, update berikutnya otomatis aktif via Hot-Reload tanpa restart Discord.)" -ForegroundColor Gray
+    Write-Ok "Installation complete!"
+    Write-Host "Final step: Fully quit Discord from the System Tray (bottom-right corner), then reopen it." -ForegroundColor Yellow
+    Write-Host "(On v2.4.0+, future updates apply live via Hot-Reload without restarting Discord.)" -ForegroundColor Gray
   }
-  Write-Host "Untuk menghapus ekstensi kapan saja, jalankan:" -ForegroundColor Gray
+  Write-Host "To uninstall anytime, run:" -ForegroundColor Gray
   Write-Host "  irm https://raw.githubusercontent.com/$Repo/$Branch/uninstall.ps1 | iex" -ForegroundColor Gray
   Write-Host ""
 }

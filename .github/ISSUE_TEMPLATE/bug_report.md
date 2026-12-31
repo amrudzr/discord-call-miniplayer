@@ -1,26 +1,26 @@
 ---
 name: Bug Report
-about: Laporkan bug atau perilaku tak terduga pada Discord Call Miniplayer
+about: Report a bug or unexpected behavior in Discord Call Miniplayer
 title: "[Bug]: "
 labels: bug
 ---
 
-## Deskripsi Bug
-Jelaskan secara singkat masalah yang terjadi.
+## Bug Description
+Briefly describe what happened.
 
-## Langkah Reproduksi
-1. Masuk ke Voice / Video Call di Discord...
-2. Klik / tekan shortcut...
-3. Terjadi masalah...
+## Steps to Reproduce
+1. Join or receive a voice/video call in Discord...
+2. Click the control in the miniplayer...
+3. Observe the issue...
 
-## Perilaku yang Diharapkan
-Jelaskan apa yang seharusnya terjadi.
+## Expected Behavior
+Describe what you expected to happen.
 
-## Informasi Lingkungan
-- **Versi Ekstensi**: (mis. `v2.3.0`)
-- **Versi Discord Desktop**: (mis. `app-1.0.9275`, atau jalankan `npm run status`)
-- **OS & DPI Scaling**: (mis. `Windows 11 26H2, 125%`)
-- **Bahasa UI Discord**: (English / Bahasa Indonesia)
+## Environment
+- **Extension Version**: (e.g., `v2.6.0`)
+- **Discord Desktop Version**: (e.g., `app-1.0.9275`, or run `npm run status`)
+- **OS & DPI Scaling**: (e.g., `Windows 11 26H2, 125%`)
+- **Discord UI Language**: (English / Indonesian)
 
-## Screenshot / Log Tambahan
-Lampirkan screenshot atau output console jika ada.
+## Screenshots / Additional Logs
+Attach screenshots or console output if available.

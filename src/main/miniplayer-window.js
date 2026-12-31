@@ -41,6 +41,10 @@ class MiniplayerWindowController {
     this.config.customVideoHeight = null;
     this.lastCallState = {
       inCall: false,
+      incomingCall: false,
+      incomingCallerName: '',
+      hasIncomingVideoButton: false,
+      hasIncomingDeclineButton: false,
       channelName: 'Discord Call',
       muted: false,
       deafened: false,
@@ -559,6 +563,7 @@ class MiniplayerWindowController {
 
   updateCallState(nextState) {
     const wasInCall = this.lastCallState.inCall;
+    const wasIncomingCall = Boolean(this.lastCallState.incomingCall);
     const prevVisibleCount = this.lastCallState.visibleVideoCount;
     const prevSignature = this.lastCallState.videoSignature;
 
@@ -584,8 +589,19 @@ class MiniplayerWindowController {
       ) {
         this.onVideoVisibilityChanged();
       }
+    } else if (this.lastCallState.incomingCall) {
+      this.cancelIdleDestroy();
+      if (!wasIncomingCall) {
+        this.manuallyHidden = false;
+      }
+      if (this.config.autoShowOnCall && !this.manuallyHidden) {
+        this.show();
+      }
+      this.applyWindowSize();
+      this.syncBackgroundThrottling();
+      this.pushRenderState();
     } else {
-      if (wasInCall) {
+      if (wasInCall || wasIncomingCall) {
         this.manuallyHidden = false;
         this.hide();
         this.scheduleIdleDestroy();

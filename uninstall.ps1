@@ -40,7 +40,7 @@
   }
 
   if (-not (Test-SafeInstallDir $InstallDir)) {
-    Write-Err "DMP_INSTALL_DIR tidak aman untuk dihapus: '$InstallDir'."
+    Write-Err "Unsafe DMP_INSTALL_DIR path: '$InstallDir'."
     return
   }
 
@@ -52,7 +52,7 @@
   $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 
   if ((Test-Path $injectorPath) -and $nodeCmd) {
-    Write-Info "Mengembalikan file Discord asli (uninject)..."
+    Write-Info "Restoring original Discord files (uninject)..."
     Push-Location $InstallDir
     try {
       & node "scripts/injector.js" uninject
@@ -61,7 +61,7 @@
     }
   } else {
     # Fallback cleanup: restore from .bak or strip marker block directly
-    Write-Warn "Injector lokal tidak ditemukan - menjalankan pemulihan fallback..."
+    Write-Warn "Local injector not found - running fallback restoration..."
     $channels = @("Discord", "DiscordPTB", "DiscordCanary")
     $markerStart = "// >>> discord-call-miniplayer:start"
     $markerEnd = "// <<< discord-call-miniplayer:end"
@@ -74,7 +74,7 @@
         if (Test-Path $bak) {
           Copy-Item -Path $bak -Destination $f.FullName -Force
           Remove-Item -Path $bak -Force
-          Write-Ok "Dipulihkan dari backup: $($f.FullName)"
+          Write-Ok "Restored from backup: $($f.FullName)"
         } else {
           $content = Get-Content -Path $f.FullName -Raw
           $s = $content.IndexOf($markerStart)
@@ -86,7 +86,7 @@
               $restored = "module.exports = require('./core.asar');`n"
             }
             Set-Content -Path $f.FullName -Value $restored -NoNewline
-            Write-Ok "Hook dihapus: $($f.FullName)"
+            Write-Ok "Hook removed: $($f.FullName)"
           }
         }
       }
@@ -94,14 +94,14 @@
   }
 
   if (Test-Path $InstallDir) {
-    Write-Info "Menghapus folder $InstallDir..."
+    Write-Info "Removing folder $InstallDir..."
     Remove-Item -Path $InstallDir -Recurse -Force
-    Write-Ok "Folder instalasi telah dihapus."
+    Write-Ok "Installation folder removed."
   } else {
-    Write-Info "Folder instalasi $InstallDir tidak ditemukan (sudah bersih)."
+    Write-Info "Installation folder $InstallDir not found (already clean)."
   }
 
   Write-Host ""
-  Write-Ok "Uninstall selesai! Quit penuh Discord dari System Tray lalu buka kembali untuk menerapkan."
+  Write-Ok "Uninstall complete! Fully quit Discord from the System Tray and reopen it to finish."
   Write-Host ""
 }

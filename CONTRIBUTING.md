@@ -1,60 +1,71 @@
 # Contributing to Discord Call Miniplayer
 
-Terima kasih telah tertarik untuk berkontribusi! Berikut panduan singkat untuk memulai pengembangan secara lokal.
+Thanks for your interest in contributing! Here is a quick guide to getting started locally.
 
-## Setup Lokal
+## Local Setup
 
-1. Pastikan **Windows 10/11**, **Node.js ≥ 18**, dan **Discord Desktop** sudah terpasang.
-2. Fork dan clone repository ini:
+1. Make sure **Windows 10/11**, **Node.js >= 18**, and **Discord Desktop** are installed.
+2. Fork and clone this repository:
    ```powershell
    git clone https://github.com/amrudzr/discord-call-miniplayer.git
    cd discord-call-miniplayer
    ```
-3. Pasang ekstensi dari folder pengembangan Anda ke Discord lokal:
+3. Inject the extension from your local checkout into Discord:
    ```powershell
    npm run inject
    npm run status
    ```
-4. Restart penuh Discord dari System Tray untuk menguji perubahan Anda.
+4. Fully quit Discord from the System Tray and reopen it once. After that, apply changes live without restarting Discord:
+   ```powershell
+   npm run reload
+   ```
 
-## Struktur Proyek
+## Project Structure
 
 ```text
 discord-call-miniplayer/
-├── install.ps1                  # One-liner installer (git clone / ZIP fallback)
-├── uninstall.ps1                # One-liner uninstaller & backup restoration
+├── install.ps1                        # One-liner installer & updater (git clone / ZIP fallback)
+├── uninstall.ps1                      # One-liner uninstaller & backup restoration
 ├── scripts/
-│   ├── injector.js              # CLI inject / uninject / status ke discord_desktop_core
-│   └── pin-window.ps1           # Helper COM Win32 (IVirtualDesktopPinnedApps)
+│   ├── benchmark.js                   # Deterministic performance benchmark suite
+│   ├── injector.js                    # CLI inject / uninject / status for discord_desktop_core
+│   ├── pin-window.ps1                 # Win32 COM Virtual Desktop helper (C# source)
+│   └── reload.js                      # Live hot-reload trigger CLI
 ├── src/
 │   ├── main/
-│   │   ├── config.js            # Manajemen & sanitasi config.json
-│   │   ├── index.js             # Entry point Main Process, IPC & global shortcuts
-│   │   ├── miniplayer-window.js # Lifecycle BrowserWindow, drag DPI-safe & resize
-│   │   └── win-desktop-pin.js   # Bridge ke pin-window.ps1
+│   │   ├── config.js                  # Atomic config.json management & sanitization
+│   │   ├── controller.js              # Reloadable controller, IPC, polling & join-burst logic
+│   │   ├── index.js                   # Permanent supervisor entry point & .reload-trigger watcher
+│   │   ├── miniplayer-window.js       # BrowserWindow lifecycle, DPI-safe drag & resize
+│   │   ├── win-desktop-pin.js         # Native compiled C# pin-helper bridge (PS1 fallback)
+│   │   └── window-geometry.js         # Pure Electron-free layout & dimension math
 │   ├── miniplayer/
-│   │   ├── preload.js           # contextBridge IPC aman
-│   │   ├── index.html           # Markup UI miniplayer
-│   │   ├── styles.css           # Styling dark glassmorphism & layout mode
-│   │   └── renderer.js          # WebRTC receiver, pointer drag/resize & UI state
-│   └── renderer/
-│       └── discord-bridge.js    # Observer UI Discord, ping & WebRTC video sender
+│   │   ├── index.html                 # Miniplayer markup & strict CSP
+│   │   ├── preload.js                 # Sandboxed contextBridge IPC API
+│   │   ├── renderer.js                # WebRTC receiver, drag/resize & UI state
+│   │   └── styles.css                 # Discord-native dark UI styling
+│   ├── renderer/
+│   │   └── discord-bridge.js          # Discord DOM/Flux observer, incoming calls & WebRTC sender
+│   └── shared/
+│       └── ipc-contract.js            # Shared IPC whitelist, sanitizers & SDP tuning
 └── tests/
+    ├── bugfixes-and-performance.test.js
     ├── config.test.js
     └── injector.test.js
 ```
 
-## Menjalankan Pengujian
+## Running Tests
 
-Sebelum mengirim Pull Request, pastikan seluruh pemeriksaan berikut lulus tanpa error:
+Before opening a pull request, make sure all syntax checks and unit tests pass:
 
 ```powershell
 npm test
-Get-ChildItem -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
+Get-ChildItem -Recurse -Filter *.js | Where-Object { $_.FullName -notmatch '\\node_modules\\' } | ForEach-Object { node --check $_.FullName }
 ```
 
-## Pedoman Pull Request
+## Pull Request Guidelines
 
-- Pertahankan prinsip **zero external runtime dependencies** agar instalasi tetap ringan dan cepat.
-- Jaga agar tidak ada polling atau timer berat saat call tidak aktif (*lazy lifecycle*).
-- Tambahkan unit test pada `tests/` untuk setiap logika konfigurasi atau injector baru.
+- Keep **zero external runtime dependencies** so installs stay lightweight and fast.
+- Preserve lazy lifecycles — avoid heavy polling or timers while idle.
+- Add unit tests under `tests/` for new configuration, geometry, bridge, or injector logic.
+- Keep `install.ps1` and `uninstall.ps1` **pure ASCII without UTF-8 BOM** for Windows PowerShell 5.1 `irm | iex` compatibility.

@@ -1,15 +1,15 @@
 ---
 name: Feature Request
-about: Usulkan fitur baru atau peningkatan untuk Discord Call Miniplayer
+about: Suggest a new feature or improvement for Discord Call Miniplayer
 title: "[Feature]: "
 labels: enhancement
 ---
 
-## Masalah / Kebutuhan
-Jelaskan fitur yang Anda butuhkan atau kendala yang ingin diatasi.
+## Problem / Need
+Describe the feature you need or the problem you want to solve.
 
-## Solusi yang Diusulkan
-Deskripsikan bagaimana fitur tersebut sebaiknya bekerja di miniplayer.
+## Proposed Solution
+Explain how this feature should work inside the miniplayer.
 
-## Catatan Tambahan
-Tambahkan referensi visual atau contoh perilaku dari aplikasi lain jika ada.
+## Additional Context
+Add visual references or examples from other apps if helpful.

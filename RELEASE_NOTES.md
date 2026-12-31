@@ -1,30 +1,33 @@
-# Discord Call Miniplayer v2.5.0
+# Discord Call Miniplayer v2.6.0
 
-Rilis **v2.5.0** membawa **redesign UI panel Settings bergaya Discord Desktop**, **prioritas Nickname & atribusi kamera sendiri**, **audio-only crossfade rotator**, **perbaikan bug drag DPI scaling & global shortcut scoping**, serta **optimasi performa besar-besaran** (0 DOM scan saat idle, single-active WebRTC sender, dan compiled native C# helper Virtual Desktop).
+**v2.6.0** lets you **answer incoming and waiting DM calls without ever opening Discord**, cuts background join latency dramatically, refines the **`⋮` icon-only media drawer** with authentic Discord colors, and brings **100% English documentation** across the entire repository.
 
-## Instalasi / Update (1 Baris di PowerShell)
+## Install / Update (1 Line in PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/install.ps1 | iex
 ```
 
-Untuk instalasi lokal / developer (jika sudah ≥ v2.4.0, aktif instan tanpa restart Discord):
+Local / developer install (live hot-reload on v2.4.0+ — no Discord restart needed):
 
 ```powershell
 git pull; npm run reload
 ```
 
-Atau unduh arsip **`discord-call-miniplayer-v2.5.0.zip`** pada aset rilis di bawah, ekstrak, lalu jalankan `npm run inject`.
+Or download **`discord-call-miniplayer-v2.6.0.zip`** below, extract it, and run `npm run inject`.
 
-## Uninstall (Penghapusan)
+## Uninstall
 
 ```powershell
 irm https://raw.githubusercontent.com/amrudzr/discord-call-miniplayer/main/uninstall.ps1 | iex
 ```
 
-## What's New in v2.5.0
+## What's New in v2.6.0
 
-- **Redesign UI Panel Settings (`⚙`) & Audio Mode** — Kartu pengaturan dua baris dengan custom thin slider **Opacity** (`100%` default solid), toggle switch **All Desktops** (`#23a55a`), daftar shortcut terkelompok dengan keycap `#111214` bebas tabrakan resize grip, fokus keyboard `:focus-visible`, dan `prefers-reduced-motion`; mode audio menampilkan crossfade `[📶 08:23]` ⇄ nama di kiri atas dengan palet tombol asli Discord.
-- **Ukuran Awal Tercompact (`220×184` / `220×78`) & Atribusi Nama Akurat** — Memprioritaskan **Nickname** teman/server (`RelationshipStore`/`GuildMemberStore`) dan menampilkan username Anda sendiri ketika melihat kamera sendiri.
-- **Bugfix Kritis (`BUG-01..05`)** — Menghilangkan pembesaran window saat drag pada Windows Fractional DPI (`125%`/`150%`), membatasi 7 call shortcut hanya aktif saat berada di dalam call, menjaga cleanup track async & stabilitas hot-reload.
-- **Lonjakan Performa (`PERF-01..05`)** — Idle fast-path berbasis Flux store (0 `querySelectorAll`), single-active WebRTC sender (`active: false` standby + adaptif 30/60 fps), dynamic `backgroundThrottling`, `15s` lazy destroy saat tersembunyi manual, dan helper C# terkompilasi `pin-helper-<hash>.exe`.
+- **Incoming & Ongoing DM Call Receiver** — Miniplayer pops up non-intrusively (`showInactive`) for incoming calls **and** ongoing calls after ringing stops — even when Discord is on Friends or another server. Answer with **Voice**, answer with **Video**, or **Decline** in one click, with instant optimistic `.joining` feedback and double-click protection.
+- **Ultra-Fast Background Join** — Temporarily unthrottles Chromium's background renderer before clicking Join, replaces fixed polling timers with coalesced `MutationObserver` watchers (`16ms`), adds `35ms`/`100ms` join-burst polling, bypasses idle scan TTL during join (`joinFastScanUntil`), and caches incoming targets in `O(1)`.
+  - DM-to-Join reaction: `150 ms → ~41 ms` (`-72.7%`, avoiding `~1,000 ms` minimized stalls)
+  - Join-to-Camera auto-enable: `500 ms → ~167 ms` (`-66.6%`)
+  - Transition to `inCall: true`: `500–2,500+ ms → ~135 ms` (`-73%` to `-94.6%`)
+- **Icon-Only Media Drawer (`⋮`) & Discord Color Polish** — Grouped **Camera**, **Screen Share**, and **Video Panel** into a clean `.surface-card.more-card` without drawer divider lines, featuring translucent Discord green active states (`rgba(35, 165, 90, 0.22)` / `#4ee48a`).
+- **Full English Repository Localization** — Updated `README.md`, `CHANGELOG.md`, `RELEASE_NOTES.md`, `CONTRIBUTING.md`, GitHub issue templates, PowerShell installer/uninstaller messages, CLI output, and remaining HTML tooltips to clean English.

@@ -107,24 +107,24 @@ function runCli(argv = process.argv.slice(2)) {
 
   if (res.ok) {
     console.log(
-      `[OK] Hot-reload dikirim ke Discord (PID ${res.state.pid}, supervisor v${res.state.version || '?'}). Tidak perlu restart Discord!`
+      `[OK] Hot-reload signal sent to Discord (PID ${res.state.pid}, supervisor v${res.state.version || '?'}). No Discord restart required!`
     );
     return;
   }
 
   if (res.reason === 'PATH_MISMATCH') {
     console.log(
-      `[INFO] Supervisor aktif berjalan dari lokasi berbeda (${res.state.projectRoot}). Restart penuh Discord 1x untuk berpindah ke ${projectRoot}.`
+      `[INFO] Active supervisor is running from a different path (${res.state.projectRoot}). Restart Discord once to switch to ${projectRoot}.`
     );
     process.exitCode = 2;
     return;
   }
 
   console.log(
-    '[INFO] Supervisor hot-reload belum aktif di Discord saat ini (kemungkinan pertama kali install, migrasi dari <= v2.3.1, atau Discord sedang tertutup).'
+    '[INFO] Hot-reload supervisor is not active in Discord right now (first install, upgrading from <= v2.3.1, or Discord is closed).'
   );
-  console.log(`       Folder config: ${getConfigDir()}`);
-  console.log('       Quit penuh Discord dari System Tray lalu buka kembali 1x untuk mengaktifkan hot-reload.');
+  console.log(`       Config folder: ${getConfigDir()}`);
+  console.log('       Fully quit Discord from the System Tray and reopen it once to enable hot-reload.');
   process.exitCode = 2;
 }
 

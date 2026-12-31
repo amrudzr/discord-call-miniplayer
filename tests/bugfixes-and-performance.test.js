@@ -1129,7 +1129,10 @@ test('Settings drawer redesign meets Discord-native layout, resize-handle cleara
   const { DEFAULT_SHORTCUTS } = require('../src/main/config');
 
   // HTML structure: clean grouped settings card, labeled opacity range, accessible switch, unified English copy
-  assert.equal(html.includes('class="settings-card"'), true);
+  assert.equal(html.includes('surface-card settings-card'), true);
+  assert.equal(html.includes('surface-card more-card'), true);
+  assert.equal(html.includes('btnSoundboard'), false);
+  assert.equal(html.includes('drawer-action-btn'), false);
   assert.equal(html.includes('for="opacitySlider"'), true);
   assert.equal(html.includes('role="switch"'), true);
   assert.equal(html.includes('aria-labelledby="pinLabel"'), true);
@@ -1169,4 +1172,436 @@ test('Settings drawer redesign meets Discord-native layout, resize-handle cleara
   assert.equal(fmt('CommandOrControl+Alt+Right'), 'Ctrl+Alt+→');
   assert.equal(fmt('CommandOrControl+Alt+ArrowLeft'), 'Ctrl+Alt+←');
   assert.equal(fmt('CommandOrControl+Shift+PageUp'), 'Ctrl+Shift+PageUp');
+});
+
+test('Incoming Call: IPC contract, EN/ID DOM detection & actions, UI elements, and auto-show/hide lifecycle', async () => {
+  const { isAllowedAction, isBridgeAction } = require('../src/shared/ipc-contract');
+  for (const act of ['accept-call', 'accept-call-video', 'decline-call']) {
+    assert.equal(isAllowedAction(act), true, `Expected ${act} allowed`);
+    assert.equal(isBridgeAction(act), true, `Expected ${act} bridge action`);
+  }
+
+  // UI markup invariants
+  const html = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'miniplayer', 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'miniplayer', 'styles.css'), 'utf8');
+  assert.equal(html.includes('id="incomingControlsRow"'), true);
+  assert.equal(html.includes('id="btnAcceptCall"'), true);
+  assert.equal(html.includes('id="btnAcceptCallVideo"'), true);
+  assert.equal(html.includes('id="btnDeclineCall"'), true);
+  assert.equal(html.includes('id="incomingDot"'), true);
+  assert.equal(css.includes('.action-btn.accept-solid'), true);
+
+  // Bridge EN & ID incoming call detection + button click actions
+  const bridgeSrc = fs.readFileSync(
+    path.resolve(__dirname, '..', 'src', 'renderer', 'discord-bridge.js'),
+    'utf8'
+  );
+  const clicks = [];
+  let activeIncomingNode = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('button')) {
+        return [
+          { getAttribute: (n) => (n === 'aria-label' ? 'Join Call' : null), click: () => clicks.push('accept') },
+          { getAttribute: (n) => (n === 'aria-label' ? 'Join with Video' : null), click: () => clicks.push('accept-video') },
+          { getAttribute: (n) => (n === 'aria-label' ? 'Decline' : null), click: () => clicks.push('decline') },
+        ];
+      }
+      return [{ textContent: 'Incoming Call' }, { textContent: 'Sinta' }];
+    },
+    querySelector: () => null,
+    getAttribute: () => null,
+  };
+
+  let activeSidebarDmLink = null;
+  let activeCallContainer = null;
+  const mockWin = { getComputedStyle: () => ({ transform: 'none' }) };
+  const mockDoc = {
+    body: { querySelectorAll: () => [], querySelector: () => null },
+    querySelectorAll: (sel) => (sel.includes('callContainer') && activeCallContainer ? [activeCallContainer] : []),
+    querySelector: (sel) => {
+      if (sel.includes('incomingCall')) return activeIncomingNode;
+      if (sel.includes('callContainer')) return activeCallContainer;
+      if (sel.includes('Ongoing Call')) return activeSidebarDmLink;
+      return null;
+    },
+  };
+
+  const scheduledTimers = [];
+  const fakeSetTimeout = (fn) => {
+    scheduledTimers.push(fn);
+    return scheduledTimers.length;
+  };
+
+  const ctx = vm.createContext({
+    window: mockWin,
+    document: mockDoc,
+    setTimeout: fakeSetTimeout,
+    MediaStream: class {},
+    Symbol, Date, Math, Object, Array, Number, Boolean, String, Set, WeakMap,
+  });
+  const token = 'incoming-call-token';
+  vm.runInContext(`(function(__DMP_TOKEN__, __DMP_REPLACE__){${bridgeSrc}\n})(${JSON.stringify(token)}, false);`, ctx);
+
+  const enState = mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState');
+  assert.equal(enState.inCall, false);
+  assert.equal(enState.incomingCall, true);
+  assert.equal(enState.incomingCallerName, 'Sinta');
+  assert.equal(enState.hasIncomingVideoButton, true);
+
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'accept-call' }).ok, true);
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'accept-call-video' }).ok, true);
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'decline-call' }).ok, true);
+  assert.deepEqual(clicks, ['accept', 'accept-video', 'decline']);
+
+  // Indonesian incoming call without video button
+  activeIncomingNode = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('button')) {
+        return [
+          { getAttribute: (n) => (n === 'aria-label' ? 'Gabung Panggilan' : null), click: () => clicks.push('id-accept') },
+          { getAttribute: (n) => (n === 'aria-label' ? 'Tolak' : null), click: () => clicks.push('id-decline') },
+        ];
+      }
+      return [{ textContent: 'Budi' }];
+    },
+    querySelector: () => null,
+    getAttribute: () => null,
+  };
+  const idState = mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState');
+  assert.equal(idState.incomingCall, true);
+  assert.equal(idState.incomingCallerName, 'Budi');
+  assert.equal(idState.hasIncomingVideoButton, false);
+
+  // Non-ringing ongoing DM call with TEXT-ONLY buttons (no aria-label, e.g. <button>Join Voice</button>)
+  // + spoofed chat message button (must be ignored)
+  activeCallContainer = {
+    querySelectorAll: (sel) => {
+      if (sel.includes('button')) {
+        return [
+          {
+            getAttribute: () => null,
+            textContent: 'Join Voice',
+            closest: (s) => (s.includes('chat-messages') ? {} : null),
+            click: () => clicks.push('chat-spoof'),
+          },
+          {
+            getAttribute: () => null,
+            textContent: 'Join Voice',
+            closest: () => null,
+            click: () => clicks.push('wait-join'),
+          },
+          {
+            getAttribute: () => null,
+            textContent: 'Join with Video',
+            closest: () => null,
+            click: () => clicks.push('wait-video'),
+          },
+        ];
+      }
+      return [{ textContent: 'Sinta' }];
+    },
+    querySelector: () => null,
+    getAttribute: () => null,
+  };
+  activeIncomingNode = null;
+  const waitingState = mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState');
+  assert.equal(waitingState.incomingCall, true);
+  assert.equal(waitingState.incomingCallerName, 'Sinta');
+  assert.equal(waitingState.hasIncomingVideoButton, true);
+  assert.equal(waitingState.hasIncomingDeclineButton, false);
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'accept-call' }).ok, true);
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'decline-call' }).ok, false);
+  assert.equal(clicks.includes('wait-join'), true);
+  assert.equal(clicks.includes('chat-spoof'), false);
+
+  // Non-ringing ongoing DM call while user is viewing Friends / another channel (sidebar Ongoing Call link)
+  activeCallContainer = null;
+  activeSidebarDmLink = {
+    getAttribute: (n) =>
+      n === 'aria-label' ? 'Sayangku💖 (direct message), Ongoing Call, Pinned, Online' : null,
+    textContent: 'Sayangku💖 In a callIn a call',
+    click: () => {
+      clicks.push('open-dm');
+      // Navigating to DM mounts callContainer with Join Voice button
+      activeCallContainer = {
+        querySelectorAll: (sel) =>
+          sel.includes('button')
+            ? [{ getAttribute: () => null, textContent: 'Join Voice', closest: () => null, click: () => clicks.push('nav-join') }]
+            : [{ textContent: 'Sayangku💖' }],
+        querySelector: () => null,
+        getAttribute: () => null,
+      };
+    },
+  };
+  const sidebarState = mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState');
+  assert.equal(sidebarState.incomingCall, true);
+  assert.equal(sidebarState.incomingCallerName, 'Sayangku💖');
+  assert.equal(sidebarState.hasIncomingDeclineButton, false);
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'accept-call' }).ok, true);
+  while (scheduledTimers.length > 0) {
+    scheduledTimers.shift()();
+  }
+  assert.equal(clicks.includes('open-dm'), true);
+  assert.equal(clicks.includes('nav-join'), true);
+
+  // Plain "Start Voice Call" / "Start Video Call" header buttons must NOT trigger incomingCall
+  activeSidebarDmLink = null;
+  activeIncomingNode = null;
+  activeCallContainer = {
+    querySelectorAll: (sel) =>
+      sel.includes('button')
+        ? [
+            { getAttribute: () => 'Start Voice Call', textContent: '', closest: () => null, click: () => {} },
+            { getAttribute: () => 'Start Video Call', textContent: '', closest: () => null, click: () => {} },
+          ]
+        : [{ textContent: 'Sayangku' }],
+    querySelector: () => null,
+    getAttribute: () => null,
+  };
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState').incomingCall, false);
+
+  // Incoming popup with "Accept" label (without Decline) must still match and click
+  activeCallContainer = null;
+  activeIncomingNode = {
+    querySelectorAll: (sel) =>
+      sel.includes('button')
+        ? [{ getAttribute: () => 'Accept', textContent: '', closest: () => null, click: () => clicks.push('direct-accept') }]
+        : [{ textContent: 'Rina' }],
+    querySelector: () => null,
+    getAttribute: () => null,
+  };
+  const acceptState = mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState');
+  assert.equal(acceptState.incomingCall, true);
+  assert.equal(acceptState.incomingCallerName, 'Rina');
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'accept-call' }).ok, true);
+  assert.equal(clicks.includes('direct-accept'), true);
+
+  // Plain "Join" text button inside callContainer (non-ringing ongoing DM call)
+  activeIncomingNode = null;
+  activeCallContainer = {
+    querySelectorAll: (sel) =>
+      sel.includes('button')
+        ? [{ getAttribute: () => null, textContent: 'Join', closest: () => null, click: () => clicks.push('plain-join') }]
+        : [{ textContent: 'Sinta' }],
+    querySelector: () => null,
+    getAttribute: () => null,
+  };
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState').incomingCall, true);
+  assert.equal(mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'action', { action: 'accept-call' }).ok, true);
+  assert.equal(clicks.includes('plain-join'), true);
+
+  // Incoming/ongoing call ended -> idle
+  activeSidebarDmLink = null;
+  activeCallContainer = null;
+  const idleState = mockWin.__DISCORD_MINIPLAYER_DISPATCH__(token, 'getState');
+  assert.equal(idleState.incomingCall, false);
+  assert.equal(idleState.incomingCallerName, '');
+
+  // PERF: cachedIncomingMatch O(1) click + MutationObserver instant join/camera + teardown cleanup
+  const perfClicks = [];
+  let obsCount = 0;
+  let disconnectCount = 0;
+  const activeObs = new Set();
+  class MockObserver {
+    constructor(cb) { this._cb = cb; }
+    observe() { obsCount += 1; activeObs.add(this); }
+    disconnect() { disconnectCount += 1; activeObs.delete(this); }
+  }
+  const fireMut = () => { for (const o of Array.from(activeObs)) o._cb([]); };
+
+  let fakeT = 5000;
+  const perfTimers = [];
+  const pSetTimeout = (fn, ms = 0) => {
+    const h = { at: fakeT + ms, fn };
+    perfTimers.push(h);
+    perfTimers.sort((a, b) => a.at - b.at);
+    return h;
+  };
+  const pClearTimeout = (h) => {
+    const idx = perfTimers.indexOf(h);
+    if (idx >= 0) perfTimers.splice(idx, 1);
+  };
+  const pAdvance = (ms) => {
+    const end = fakeT + ms;
+    while (perfTimers.length && perfTimers[0].at <= end) {
+      const next = perfTimers.shift();
+      fakeT = next.at;
+      next.fn();
+    }
+    fakeT = end;
+  };
+
+  let pMounted = false;
+  let pInCall = false;
+  let pCamMounted = false;
+  let pDocQueries = 0;
+  const pDisconnectBtn = {
+    isConnected: true,
+    getAttribute: (n) => (n === 'aria-label' ? 'Disconnect' : null),
+    textContent: '',
+    closest: () => null,
+    click: () => {},
+  };
+  const pCamBtn = {
+    isConnected: true,
+    getAttribute: (n) => (n === 'aria-label' ? 'Turn On Camera' : null),
+    textContent: '',
+    closest: () => null,
+    click: () => perfClicks.push(`cam@${fakeT}`),
+  };
+  const pJoinBtn = {
+    isConnected: true,
+    getAttribute: () => null,
+    textContent: 'Join Voice',
+    closest: () => null,
+    click: () => {
+      perfClicks.push(`join@${fakeT}`);
+      pInCall = true;
+      pSetTimeout(() => { pCamMounted = true; fireMut(); }, 40);
+    },
+  };
+  let preClickDocQueries = -1;
+  const pDmLink = {
+    isConnected: true,
+    getAttribute: (n) => (n === 'aria-label' ? 'Rina (direct message), Ongoing Call' : null),
+    textContent: 'Rina In a call',
+    click: () => {
+      preClickDocQueries = pDocQueries;
+      perfClicks.push(`dm@${fakeT}`);
+      pSetTimeout(() => { pMounted = true; fireMut(); }, 10);
+    },
+  };
+  const pCallBox = {
+    isConnected: true,
+    querySelectorAll: (sel) => (sel.includes('button') ? (pMounted ? [pJoinBtn] : []) : [{ textContent: 'Rina' }]),
+    querySelector: () => null,
+    getAttribute: () => null,
+  };
+  const pWin = { getComputedStyle: () => ({ transform: 'none' }) };
+  const pDoc = {
+    body: { querySelectorAll: () => [], querySelector: () => null },
+    querySelector: (sel) => {
+      pDocQueries += 1;
+      if (pMounted && sel.includes('callContainer')) return pCallBox;
+      if (sel.includes('Ongoing Call')) return pDmLink;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      pDocQueries += 1;
+      if (sel.includes('button[aria-label]')) {
+        const list = [];
+        if (pInCall) list.push(pDisconnectBtn);
+        if (pCamMounted) list.push(pCamBtn);
+        return list;
+      }
+      if (sel.includes('callContainer') && pMounted) return [pCallBox];
+      return [];
+    },
+  };
+  const pCtx = vm.createContext({
+    window: pWin,
+    document: pDoc,
+    MutationObserver: MockObserver,
+    setTimeout: pSetTimeout,
+    clearTimeout: pClearTimeout,
+    MediaStream: class {},
+    Symbol, Date, Math, Object, Array, Number, Boolean, String, Set, WeakMap,
+  });
+  vm.runInContext(`(function(__DMP_TOKEN__, __DMP_REPLACE__){${bridgeSrc}\n})(${JSON.stringify('perf-join-tok')}, false);`, pCtx);
+  const pDispatch = (m, p) => pWin.__DISCORD_MINIPLAYER_DISPATCH__('perf-join-tok', m, p);
+  assert.equal(pDispatch('getState').incomingCall, true);
+
+  // Cache hit: 0 document queries before clicking the cached DM link
+  pDocQueries = 0;
+  const actRes = pDispatch('action', { action: 'accept-call-video' });
+  assert.equal(actRes.ok, true);
+  assert.equal(preClickDocQueries, 0);
+  // Advance past DM mount & Join click, verify getState() reports inCall BEFORE camera button mounts
+  // and does NOT cancel the camera-enable MutationObserver!
+  pAdvance(30);
+  assert.equal(perfClicks.some((c) => c.startsWith('dm@')), true);
+  assert.equal(perfClicks.some((c) => c.startsWith('join@')), true);
+  assert.equal(pDispatch('getState').inCall, true);
+  assert.equal(activeObs.size, 1);
+  pAdvance(60);
+  assert.equal(perfClicks.some((c) => c.startsWith('cam@')), true);
+  assert.equal(obsCount >= 1, true);
+  assert.equal(disconnectCount >= 1, true);
+  assert.equal(activeObs.size, 0);
+  pDispatch('teardown');
+  assert.equal(activeObs.size, 0);
+
+  // MiniplayerWindowController auto-show (inactive) & auto-hide/destroy lifecycle
+  const origLoad = Module._load;
+  const winPath = require.resolve('../src/main/miniplayer-window');
+  const pinPath = require.resolve('../src/main/win-desktop-pin');
+  const savedWin = require.cache[winPath];
+  const savedPin = require.cache[pinPath];
+
+  let showInactiveCalls = 0;
+  let hideCalls = 0;
+  class FakeMiniWin extends EventEmitter {
+    constructor(opts) {
+      super();
+      this._visible = false;
+      this._bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.webContents = { send: () => {}, on: () => {}, setWindowOpenHandler: () => {}, setBackgroundThrottling: () => {} };
+    }
+    isDestroyed() { return false; }
+    isVisible() { return this._visible; }
+    getPosition() { return [this._bounds.x, this._bounds.y]; }
+    getBounds() { return { ...this._bounds }; }
+    setBounds(b) { this._bounds = { ...b }; }
+    setMinimumSize() {}
+    setMaximumSize() {}
+    setAlwaysOnTop() {}
+    setOpacity() {}
+    setVisibleOnAllWorkspaces() {}
+    loadFile() {}
+    showInactive() { showInactiveCalls += 1; this._visible = true; this.emit('show'); }
+    hide() { hideCalls += 1; this._visible = false; this.emit('hide'); }
+    destroy() { this._visible = false; this.emit('closed'); }
+  }
+  const fakeScreen = new EventEmitter();
+  fakeScreen.getAllDisplays = () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
+  fakeScreen.getPrimaryDisplay = () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } });
+
+  Module._load = function patched(request, parent, isMain) {
+    if (request === 'electron') return { BrowserWindow: FakeMiniWin, screen: fakeScreen };
+    return origLoad.call(this, request, parent, isMain);
+  };
+  delete require.cache[winPath];
+  require.cache[pinPath] = {
+    id: pinPath,
+    filename: pinPath,
+    loaded: true,
+    exports: { setWindowPinnedAllDesktops: async () => ({ ok: true }) },
+  };
+
+  const tmpAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'dmp-incoming-appdata-'));
+  const prevAppData = process.env.APPDATA;
+  process.env.APPDATA = tmpAppData;
+  try {
+    const { MiniplayerWindowController } = require('../src/main/miniplayer-window');
+    const mp = new MiniplayerWindowController();
+    mp.updateCallState({ inCall: false, incomingCall: true, incomingCallerName: 'Sinta', hasIncomingVideoButton: true });
+    assert.equal(showInactiveCalls, 1);
+    assert.equal(mp.isVisible(), true);
+
+    // Declined / caller hung up -> hide & schedule idle destroy
+    mp.updateCallState({ inCall: false, incomingCall: false, incomingCallerName: '', hasIncomingVideoButton: false });
+    assert.equal(hideCalls, 1);
+    assert.equal(mp.isVisible(), false);
+    assert.equal(Boolean(mp.destroyTimer), true);
+    mp.destroy();
+  } finally {
+    if (prevAppData === undefined) delete process.env.APPDATA;
+    else process.env.APPDATA = prevAppData;
+    fs.rmSync(tmpAppData, { recursive: true, force: true });
+    Module._load = origLoad;
+    if (savedWin) require.cache[winPath] = savedWin;
+    else delete require.cache[winPath];
+    if (savedPin) require.cache[pinPath] = savedPin;
+    else delete require.cache[pinPath];
+  }
 });

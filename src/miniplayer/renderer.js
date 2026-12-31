@@ -7,6 +7,7 @@
   const btnFocus = document.getElementById('btnFocus');
   const btnHide = document.getElementById('btnHide');
 
+  const incomingDot = document.getElementById('incomingDot');
   const channelNameEl = document.getElementById('channelName');
   const audioMyPingWrap = document.getElementById('audioMyPingWrap');
   const audioTimerEl = document.getElementById('audioTimer');
@@ -19,6 +20,12 @@
   const btnNextVideo = document.getElementById('btnNextVideo');
   const videoMyPingWrap = document.getElementById('videoMyPingWrap');
   const videoTimerEl = document.getElementById('videoTimer');
+
+  const controlsRow = document.getElementById('controlsRow');
+  const incomingControlsRow = document.getElementById('incomingControlsRow');
+  const btnAcceptCall = document.getElementById('btnAcceptCall');
+  const btnAcceptCallVideo = document.getElementById('btnAcceptCallVideo');
+  const btnDeclineCall = document.getElementById('btnDeclineCall');
 
   const btnMute = document.getElementById('btnMute');
   const btnDeafen = document.getElementById('btnDeafen');
@@ -75,6 +82,8 @@
   let lastTimerText = '';
   let lastTimerTarget = null;
   let lastTimerActive = null;
+  let pendingJoinMode = null;
+  let pendingJoinTimer = null;
   const videoElementsByStreamId = new Map();
   const shortcutButtons = new Map();
   let shortcutsBuilt = false;
@@ -636,9 +645,14 @@
 
   function render() {
     const showStage = isVideoModeActive();
+    const isIncoming = Boolean(currentState.incomingCall && !currentState.inCall);
+    const isRinging = Boolean(isIncoming && currentState.hasIncomingDeclineButton);
 
     toggleClass(shell, 'has-video', showStage);
     toggleClass(shell, 'in-call', Boolean(currentState.inCall));
+    toggleClass(shell, 'incoming-call', isIncoming);
+    toggleClass(shell, 'incoming-ringing', isRinging);
+    toggleClass(incomingDot, 'hidden', !isIncoming);
 
     // Real peer / channel name (never "Direct Messages" or "Stream 1/2")
     const activeStreamMeta =
@@ -655,8 +669,12 @@
       (activeStreamMeta && activeStreamMeta.label) || currentVideoMeta.label
     );
     if (!showStage) {
-      const audioLabel = channelLabel || (isOwnVideo ? '' : streamLabel);
-      setText(channelNameEl, currentState.inCall ? audioLabel || 'Discord Call' : 'Not in call');
+      if (isIncoming) {
+        setText(channelNameEl, cleanName(currentState.incomingCallerName) || 'Incoming Call');
+      } else {
+        const audioLabel = channelLabel || (isOwnVideo ? '' : streamLabel);
+        setText(channelNameEl, currentState.inCall ? audioLabel || 'Discord Call' : 'Not in call');
+      }
     } else {
       const videoLabel = isOwnVideo ? streamLabel || 'You' : streamLabel || channelLabel;
       setText(videoUserLabel, videoLabel);
@@ -691,6 +709,22 @@
       toggleClass(btnNextVideo, 'hidden', count <= 1);
     }
 
+    // Switch between Incoming Call controls vs normal Call controls
+    if (!isIncoming || currentState.inCall) {
+      clearPendingJoin();
+    }
+    toggleClass(controlsRow, 'hidden', isIncoming);
+    toggleClass(incomingControlsRow, 'hidden', !isIncoming);
+    toggleClass(btnAcceptCallVideo, 'hidden', !currentState.hasIncomingVideoButton);
+    toggleClass(btnDeclineCall, 'hidden', !currentState.hasIncomingDeclineButton);
+    toggleClass(btnAcceptCall, 'joining', isIncoming && pendingJoinMode === 'voice');
+    toggleClass(btnAcceptCallVideo, 'joining', isIncoming && pendingJoinMode === 'video');
+    setAttr(btnAcceptCall, 'aria-busy', isIncoming && pendingJoinMode === 'voice' ? 'true' : 'false');
+    setAttr(btnAcceptCallVideo, 'aria-busy', isIncoming && pendingJoinMode === 'video' ? 'true' : 'false');
+    const isJoining = isIncoming && pendingJoinMode !== null;
+    if (btnAcceptCall.disabled !== isJoining) btnAcceptCall.disabled = isJoining;
+    if (btnAcceptCallVideo.disabled !== isJoining) btnAcceptCallVideo.disabled = isJoining;
+
     // Main controls (Mute, Deafen, More ⋮, Leave)
     toggleClass(btnMute, 'is-off', Boolean(currentState.muted));
     toggleClass(btnMute, 'active-danger', Boolean(currentState.muted));
@@ -698,7 +732,7 @@
     toggleClass(btnDeafen, 'is-off', Boolean(currentState.deafened));
     toggleClass(btnDeafen, 'active-danger', Boolean(currentState.deafened));
 
-    const moreOpen = Boolean(currentSettings.moreOpen);
+    const moreOpen = !isIncoming && Boolean(currentSettings.moreOpen);
     toggleClass(moreDrawer, 'hidden', !moreOpen);
     toggleClass(btnMore, 'open', moreOpen);
     const hasActiveMedia = Boolean(currentState.cameraOn || currentState.screenSharing);
@@ -722,7 +756,39 @@
     syncTimerLifecycle();
   }
 
+  function clearPendingJoin() {
+    pendingJoinMode = null;
+    if (pendingJoinTimer) {
+      clearTimeout(pendingJoinTimer);
+      pendingJoinTimer = null;
+    }
+  }
+
+  function triggerJoinAction(mode, actionName) {
+    if (pendingJoinMode !== null) return;
+    pendingJoinMode = mode;
+    if (pendingJoinTimer) clearTimeout(pendingJoinTimer);
+    pendingJoinTimer = setTimeout(() => {
+      pendingJoinTimer = null;
+      if (pendingJoinMode !== null) {
+        pendingJoinMode = null;
+        render();
+      }
+    }, 3000);
+    render();
+    window.miniplayerAPI.sendAction(actionName);
+  }
+
   // Event listeners
+  btnAcceptCall.addEventListener('click', () => triggerJoinAction('voice', 'accept-call'));
+  btnAcceptCallVideo.addEventListener('click', () =>
+    triggerJoinAction('video', 'accept-call-video')
+  );
+  btnDeclineCall.addEventListener('click', () => {
+    clearPendingJoin();
+    window.miniplayerAPI.sendAction('decline-call');
+  });
+
   btnMute.addEventListener('click', () => window.miniplayerAPI.sendAction('toggle-mute'));
   btnDeafen.addEventListener('click', () => window.miniplayerAPI.sendAction('toggle-deafen'));
   btnMore.addEventListener('click', () =>

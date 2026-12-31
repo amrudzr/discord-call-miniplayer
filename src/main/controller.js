@@ -21,6 +21,10 @@ const {
 const BRIDGE_PATH = path.join(__dirname, '..', 'renderer', 'discord-bridge.js');
 const VIDEO_POLL_INTERVAL_MS = 750;
 const AUDIO_POLL_INTERVAL_MS = 1200;
+const INCOMING_POLL_INTERVAL_MS = 650;
+const JOIN_FIRST_POLL_MS = 35;
+const JOIN_BURST_POLL_MS = 100;
+const MAX_JOIN_BURST_TICKS = 30;
 const HIDDEN_OR_IDLE_POLL_INTERVAL_MS = 2500;
 const MINIMIZED_IDLE_POLL_INTERVAL_MS = 5000;
 const VIDEO_TARGET_DEBOUNCE_MS = 180;
@@ -67,6 +71,8 @@ function createController({
   let lastSenderActive = false;
   let lastVideoHealAt = 0;
   let mainWindowMinimizedOrHidden = false;
+  let joinBurstTicksRemaining = 0;
+  let joinBurstActive = false;
   let lastBridgeStateSeq = null;
   let lastStateJson = '';
   let videoSyncInFlight = false;
@@ -226,7 +232,9 @@ function createController({
   function stopVideoStream({ force = false } = {}) {
     stopSignalingPoll();
     clearVideoTargetTimer();
-    setDiscordBackgroundThrottling(mainDiscordWindow, true);
+    if (!joinBurstActive) {
+      setDiscordBackgroundThrottling(mainDiscordWindow, true);
+    }
     if (!videoStreamActive && !force) {
       return;
     }
@@ -319,11 +327,35 @@ function createController({
     }
   }
 
+  function stopJoinBurst() {
+    if (!joinBurstActive && joinBurstTicksRemaining === 0) return;
+    joinBurstActive = false;
+    joinBurstTicksRemaining = 0;
+    if (!videoStreamActive && !miniplayer.shouldShowVideoStage()) {
+      setDiscordBackgroundThrottling(mainDiscordWindow, true);
+    }
+  }
+
+  function startJoinBurst() {
+    joinBurstActive = true;
+    joinBurstTicksRemaining = MAX_JOIN_BURST_TICKS;
+    // Unthrottle Discord immediately so background timers & React mount run at full speed during join
+    setDiscordBackgroundThrottling(mainDiscordWindow, false);
+    scheduleNextPoll(JOIN_FIRST_POLL_MS);
+  }
+
   function getNextPollDelay() {
+    if (joinBurstActive && joinBurstTicksRemaining > 0) {
+      return JOIN_BURST_POLL_MS;
+    }
     const inCall = Boolean(miniplayer.lastCallState.inCall);
+    const incoming = Boolean(miniplayer.lastCallState.incomingCall);
     const visible = miniplayer.isVisible();
     if (inCall && visible) {
       return miniplayer.shouldShowVideoStage() ? VIDEO_POLL_INTERVAL_MS : AUDIO_POLL_INTERVAL_MS;
+    }
+    if (incoming && !inCall) {
+      return INCOMING_POLL_INTERVAL_MS;
     }
     if (!inCall && mainWindowMinimizedOrHidden) {
       return MINIMIZED_IDLE_POLL_INTERVAL_MS;
@@ -396,6 +428,16 @@ function createController({
           lastStateJson = json;
         }
         miniplayer.updateCallState(cleanState);
+        if (joinBurstActive) {
+          if (cleanState.inCall) {
+            stopJoinBurst();
+          } else {
+            const elapsedTicks = MAX_JOIN_BURST_TICKS - joinBurstTicksRemaining;
+            if (!cleanState.incomingCall && elapsedTicks >= 10) {
+              stopJoinBurst();
+            }
+          }
+        }
         syncShortcuts(miniplayer.config.shortcuts);
         maybeHealVideoSender(
           cleanState.inCall,
@@ -408,6 +450,10 @@ function createController({
       })
       .finally(() => {
         pollInFlight = false;
+        if (joinBurstActive && joinBurstTicksRemaining > 0) {
+          joinBurstTicksRemaining -= 1;
+          if (joinBurstTicksRemaining <= 0) stopJoinBurst();
+        }
         scheduleNextPoll();
       });
   }
@@ -442,9 +488,24 @@ function createController({
     if (!isBridgeAction(action)) return;
     if (!mainDiscordWindow || mainDiscordWindow.isDestroyed()) return;
 
+    const isJoinAction = action === 'accept-call' || action === 'accept-call-video';
+    if (isJoinAction) {
+      // Unthrottle Discord BEFORE sending the click so DM navigation, React mount & RTC start immediately
+      setDiscordBackgroundThrottling(mainDiscordWindow, false);
+      startJoinBurst();
+    }
+
     execBridge(mainDiscordWindow.webContents, 'action', { action }, true)
       .then((res) => {
         if (disposed) return;
+        if (isJoinAction) {
+          if (!res || !res.ok) {
+            stopJoinBurst();
+          } else {
+            scheduleNextPoll(JOIN_FIRST_POLL_MS);
+          }
+          return;
+        }
         if (action === 'toggle-screenshare' && res && res.startedPicker) {
           focusDiscordMain();
         }
@@ -452,7 +513,9 @@ function createController({
           if (!disposed) pollCallState();
         }, 140);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (isJoinAction) stopJoinBurst();
+      });
   }
 
   function unregisterAcceleratorSet(setRef) {
@@ -673,6 +736,7 @@ function createController({
         mainWindowMinimizedOrHidden = true;
         lastBridgeStateSeq = null;
         lastStateJson = '';
+        stopJoinBurst();
         stopPolling();
         stopVideoStream();
         miniplayer.hide();
@@ -750,6 +814,7 @@ function createController({
     if (disposed) return;
     disposed = true;
 
+    stopJoinBurst();
     stopPolling();
     stopSignalingPoll();
     clearVideoTargetTimer();

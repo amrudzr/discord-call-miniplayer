@@ -7,6 +7,9 @@ const ALLOWED_ACTIONS = Object.freeze(
     'toggle-camera',
     'toggle-screenshare',
     'disconnect',
+    'accept-call',
+    'accept-call-video',
+    'decline-call',
     'focus-discord',
     'hide',
   ])
@@ -19,6 +22,9 @@ const BRIDGE_ACTIONS = Object.freeze(
     'toggle-camera',
     'toggle-screenshare',
     'disconnect',
+    'accept-call',
+    'accept-call-video',
+    'decline-call',
   ])
 );
 

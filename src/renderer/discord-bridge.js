@@ -52,6 +52,28 @@
       '[role="dialog"], [class*="modal_"], [class*="picker_"], [class*="streamPreview_"], [class*="goLiveModal_"]',
     pingNodes: '[aria-label*="ms" i], [title*="ms" i], [class*="ping" i]',
     clickablePing: '[class*="clickablePing"]',
+    incomingCallContainer: '[class*="incomingCall"], [class*="incomingCallInner"]',
+    activeCallContainer: '[class*="callContainer"], [class*="voiceCall"], [class*="callWrapper"], main',
+    ongoingDmSidebarLink:
+      'a[href*="/channels/@me/"][aria-label*="Ongoing Call" i], a[href*="/channels/@me/"][aria-label*="Ringing" i], a[href*="/channels/@me/"][aria-label*="Panggilan" i]',
+    chatMessageIgnore:
+      '[id^="chat-messages"], [class*="messageContent"], [class*="markup_"], [class*="scrollerInner_"], [class*="chatContent_"] [class*="messagesWrapper_"]',
+    incomingCallerText:
+      '[class*="title_"], [class*="name_"], [class*="callerName_"], [class*="header_"], h1, h2, h3, [class*="text-lg"], [class*="defaultColor_"]',
+    incomingActionPatterns: {
+      accept: [
+        /^(?:join|join call|join voice|join voice call|accept|answer|gabung|gabung panggilan|gabung ke panggilan|gabung suara|gabung ke suara|terima|jawab)(?:\b|$)/i,
+      ],
+      activeJoin: [
+        /^(?:join|join call|join voice|join voice call|gabung|gabung panggilan|gabung ke panggilan|gabung suara|gabung ke suara)(?:\b|$)/i,
+      ],
+      acceptVideo: [
+        /^(?:join with video|join video|join call with video|accept with video|turn on camera|gabung dengan video|gabung video|terima dengan video|aktifkan kamera|nyalakan kamera)(?:\b|$)/i,
+      ],
+      decline: [/^(?:decline|dismiss|tolak|abaikan|ignore)(?:\b|$)/i],
+    },
+    incomingGenericRe:
+      /^(?:incoming call|panggilan masuk|is calling you|sedang menelepon|calling\.{0,3}|memanggil\.{0,3}|join|join call|join voice|join voice call|join with video|decline|dismiss|gabung|gabung panggilan|gabung suara|tolak|abaikan|in a call|ongoing call|play activities here|options)$/i,
     actionPatterns: {
       disconnect: [
         /^disconnect$/i,
@@ -97,6 +119,11 @@
   let bridgeDisposed = false;
   let connectedAt = null;
   let lastInCall = false;
+  let lastIncomingCall = false;
+  let cachedIncomingMatch = null;
+  let joinFastScanUntil = 0;
+  let activeNavWatcherCleanup = null;
+  let activeCamWatcherCleanup = null;
   let rtcStoreRef = null;
   let userStoreRef = null;
   let streamingStoreRef = null;
@@ -1922,6 +1949,10 @@
     if (!a || !b) return false;
     return (
       a.inCall === b.inCall &&
+      a.incomingCall === b.incomingCall &&
+      a.incomingCallerName === b.incomingCallerName &&
+      a.hasIncomingVideoButton === b.hasIncomingVideoButton &&
+      a.hasIncomingDeclineButton === b.hasIncomingDeclineButton &&
       a.channelName === b.channelName &&
       a.muted === b.muted &&
       a.deafened === b.deafened &&
@@ -1997,9 +2028,413 @@
     return isCameraActive(btns.camera);
   }
 
-  function buildIdleState() {
+  function isInsideChatMessage(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(el.closest(SELECTORS.chatMessageIgnore));
+  }
+
+  function getIncomingButtonCandidates(btn) {
+    if (!btn || typeof btn.getAttribute !== 'function') return [];
+    const out = [];
+    const aria = (btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (aria) out.push(aria);
+    const txt = (btn.textContent || '').replace(/\s+/g, ' ').trim();
+    if (txt && txt.length <= 48 && txt !== aria) out.push(txt);
+    return out;
+  }
+
+  function isButtonDisabled(btn) {
+    if (!btn) return true;
+    if (btn.disabled === true) return true;
+    if (typeof btn.getAttribute === 'function' && btn.getAttribute('aria-disabled') === 'true') {
+      return true;
+    }
+    return false;
+  }
+
+  function findIncomingCallInContainer(
+    container,
+    { requireDecline = true, useAcceptPatterns = requireDecline } = {}
+  ) {
+    if (!container || typeof container.querySelectorAll !== 'function') return null;
+    let buttons = container.querySelectorAll('button, [role="button"]');
+    if (!buttons || buttons.length === 0) {
+      buttons = container.querySelectorAll(SELECTORS.buttons);
+    }
+    if (!buttons || buttons.length === 0) return null;
+    const acceptPatterns = useAcceptPatterns
+      ? SELECTORS.incomingActionPatterns.accept
+      : SELECTORS.incomingActionPatterns.activeJoin;
+    let acceptBtn = null;
+    let acceptVideoBtn = null;
+    let declineBtn = null;
+    for (let i = 0; i < buttons.length; i += 1) {
+      const btn = buttons[i];
+      if (isInsideChatMessage(btn) || isButtonDisabled(btn)) continue;
+      const candidates = getIncomingButtonCandidates(btn);
+      for (let j = 0; j < candidates.length; j += 1) {
+        const lbl = candidates[j];
+        if (!acceptVideoBtn && matchesAny(lbl, SELECTORS.incomingActionPatterns.acceptVideo)) {
+          acceptVideoBtn = btn;
+          break;
+        }
+        if (!acceptBtn && matchesAny(lbl, acceptPatterns)) {
+          acceptBtn = btn;
+          break;
+        }
+        if (!declineBtn && matchesAny(lbl, SELECTORS.incomingActionPatterns.decline)) {
+          declineBtn = btn;
+          break;
+        }
+      }
+    }
+    if (!acceptBtn && !acceptVideoBtn) return null;
+    if (requireDecline && !declineBtn) return null;
+    return { container, acceptBtn, acceptVideoBtn, declineBtn, dmLinkEl: null };
+  }
+
+  function extractCallerNameFromDmLink(linkEl) {
+    if (!linkEl) return '';
+    const aria =
+      typeof linkEl.getAttribute === 'function'
+        ? (linkEl.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()
+        : '';
+    if (aria) {
+      const cleaned = aria
+        .replace(/\s*\((?:direct message|group message|pesan langsung|pesan grup)[^)]*\).*$/i, '')
+        .replace(/\s*,\s*(?:ongoing call|ringing|panggilan[^,]*|pinned|online|idle|do not disturb|offline).*$/i, '')
+        .trim();
+      if (cleaned && !SELECTORS.incomingGenericRe.test(cleaned) && !isGenericName(cleaned)) {
+        return cleaned.length > 28 ? `${cleaned.slice(0, 27)}…` : cleaned;
+      }
+    }
+    const txt = (linkEl.textContent || '')
+      .replace(/\b(?:In a call|Ongoing Call|Ringing|Dalam panggilan|Panggilan berlangsung)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (txt && !SELECTORS.incomingGenericRe.test(txt) && !isGenericName(txt)) {
+      return txt.length > 28 ? `${txt.slice(0, 27)}…` : txt;
+    }
+    return '';
+  }
+
+  function readIncomingCallerName(container, dmLinkEl = null) {
+    if (dmLinkEl) {
+      const fromLink = extractCallerNameFromDmLink(dmLinkEl);
+      if (fromLink) return fromLink;
+    }
+    if (!container) return 'Incoming Call';
+    const extract = (node) => {
+      if (!node || isInsideChatMessage(node)) return '';
+      const txt = node.textContent ? node.textContent.replace(/\s+/g, ' ').trim() : '';
+      if (!txt || txt.length > 48) return '';
+      if (SELECTORS.incomingGenericRe.test(txt) || isGenericName(txt)) return '';
+      return txt.length > 28 ? `${txt.slice(0, 27)}…` : txt;
+    };
+    if (typeof container.querySelectorAll === 'function') {
+      const nodes = container.querySelectorAll(SELECTORS.incomingCallerText);
+      for (let i = 0; i < nodes.length; i += 1) {
+        const name = extract(nodes[i]);
+        if (name) return name;
+      }
+    }
+    if (typeof container.querySelector === 'function') {
+      const name = extract(container.querySelector(SELECTORS.incomingCallerText));
+      if (name) return name;
+    }
+    const aria =
+      typeof container.getAttribute === 'function'
+        ? (container.getAttribute('aria-label') || '').trim()
+        : '';
+    const cleaned = aria
+      .replace(/\s*(?:is calling you|incoming call|panggilan masuk|sedang menelepon).*$/i, '')
+      .trim();
+    if (cleaned && !SELECTORS.incomingGenericRe.test(cleaned) && !isGenericName(cleaned)) {
+      return cleaned.length > 28 ? `${cleaned.slice(0, 27)}…` : cleaned;
+    }
+    const headerEl =
+      typeof document.querySelector === 'function'
+        ? document.querySelector(SELECTORS.headerTitle)
+        : null;
+    const headerName = extract(headerEl);
+    if (headerName) return headerName;
+    return 'Incoming Call';
+  }
+
+  function findOngoingSidebarDmCall() {
+    if (typeof document.querySelector !== 'function') return null;
+    const dmLinkEl = document.querySelector(SELECTORS.ongoingDmSidebarLink);
+    if (!dmLinkEl) return null;
+    const aria = (dmLinkEl.getAttribute('aria-label') || '').trim();
+    const isRinging = /\bringing\b|\bberdering\b|\bmemanggil\b/i.test(aria);
+    return {
+      container: dmLinkEl,
+      acceptBtn: null,
+      acceptVideoBtn: null,
+      declineBtn: null,
+      dmLinkEl,
+      isRinging,
+    };
+  }
+
+  function isIncomingCacheValid(cached) {
+    if (!cached) return false;
+    if (cached.acceptBtn && cached.acceptBtn.isConnected && !isButtonDisabled(cached.acceptBtn)) {
+      return true;
+    }
+    if (
+      cached.acceptVideoBtn &&
+      cached.acceptVideoBtn.isConnected &&
+      !isButtonDisabled(cached.acceptVideoBtn)
+    ) {
+      return true;
+    }
+    if (cached.dmLinkEl && cached.dmLinkEl.isConnected) {
+      return true;
+    }
+    return false;
+  }
+
+  function invalidateIdleDomCache({ enableJoinFastScan = false } = {}) {
+    idleDomVerifiedEmpty = false;
+    lastIdleDomScanAt = 0;
+    lastCoreIdleScanAt = 0;
+    lastOptionalScanAt = 0;
+    lastEmittedState = null;
+    if (enableJoinFastScan) {
+      joinFastScanUntil = Date.now() + 3500;
+    }
+  }
+
+  function cancelNavWatcher() {
+    if (activeNavWatcherCleanup) {
+      const fn = activeNavWatcherCleanup;
+      activeNavWatcherCleanup = null;
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function cancelCamWatcher() {
+    if (activeCamWatcherCleanup) {
+      const fn = activeCamWatcherCleanup;
+      activeCamWatcherCleanup = null;
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function cancelPendingJoinWatchers() {
+    cancelNavWatcher();
+    cancelCamWatcher();
+  }
+
+  function waitForDomTarget(
+    resolver,
+    onFound,
+    { timeoutMs = 2400, fallbackPollMs = 45, coalesceMs = 16, onCleanup = null } = {}
+  ) {
+    let settled = false;
+    let observer = null;
+    let pollTimer = null;
+    let coalesceTimer = null;
+    let timeoutTimer = null;
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      if (typeof onCleanup === 'function') onCleanup(cleanup);
+      if (observer) {
+        try {
+          observer.disconnect();
+        } catch {
+          // ignore
+        }
+        observer = null;
+      }
+      if (pollTimer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      if (coalesceTimer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = null;
+      }
+      if (timeoutTimer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+    };
+
+    const tryResolve = () => {
+      if (settled || bridgeDisposed) {
+        cleanup();
+        return true;
+      }
+      const target = resolver();
+      if (target) {
+        cleanup();
+        onFound(target);
+        return true;
+      }
+      return false;
+    };
+
+    // Synchronous zero-delay check first
+    if (tryResolve()) return cleanup;
+    if (typeof setTimeout !== 'function') return cleanup;
+
+    const scheduleCheck = () => {
+      if (settled || coalesceTimer !== null) return;
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = null;
+        tryResolve();
+      }, coalesceMs);
+    };
+
+    if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+      try {
+        observer = new MutationObserver(scheduleCheck);
+        observer.observe(document.body || document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['aria-label', 'disabled', 'aria-disabled'],
+        });
+      } catch {
+        observer = null;
+      }
+    }
+
+    const scheduleFallbackPoll = () => {
+      if (settled) return;
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        if (!tryResolve()) {
+          scheduleFallbackPoll();
+        }
+      }, fallbackPollMs);
+    };
+    // Only poll periodically when MutationObserver is unavailable (or as a slow backup)
+    if (!observer) {
+      scheduleFallbackPoll();
+    }
+
+    timeoutTimer = setTimeout(cleanup, timeoutMs);
+    return cleanup;
+  }
+
+  function findIncomingCallElements({ allowDialogScan = false, preferCache = false } = {}) {
+    if (preferCache && isIncomingCacheValid(cachedIncomingMatch)) {
+      return cachedIncomingMatch;
+    }
+
+    let firstDialog = null;
+    let firstCallContainer = null;
+
+    if (typeof document.querySelector === 'function') {
+      const direct = document.querySelector(SELECTORS.incomingCallContainer);
+      if (direct) {
+        const match = findIncomingCallInContainer(direct, {
+          requireDecline: false,
+          useAcceptPatterns: true,
+        });
+        if (match) {
+          cachedIncomingMatch = match;
+          return match;
+        }
+      }
+      firstDialog = document.querySelector('[role="dialog"]');
+      if (firstDialog) {
+        const match = findIncomingCallInContainer(firstDialog, {
+          requireDecline: true,
+          useAcceptPatterns: true,
+        });
+        if (match) {
+          cachedIncomingMatch = match;
+          return match;
+        }
+      }
+      firstCallContainer = document.querySelector(
+        '[class*="callContainer"], [class*="voiceCall"], [class*="callWrapper"]'
+      );
+      if (firstCallContainer) {
+        const match = findIncomingCallInContainer(firstCallContainer, {
+          requireDecline: false,
+          useAcceptPatterns: false,
+        });
+        if (match) {
+          cachedIncomingMatch = match;
+          return match;
+        }
+      }
+    }
+    if (allowDialogScan && typeof document.querySelectorAll === 'function') {
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (dialogs) {
+        for (let i = 0; i < dialogs.length; i += 1) {
+          if (dialogs[i] === firstDialog) continue;
+          const match = findIncomingCallInContainer(dialogs[i], { requireDecline: true });
+          if (match) {
+            cachedIncomingMatch = match;
+            return match;
+          }
+        }
+      }
+      // Also detect ongoing non-ringing DM / Group DM call waiting to be joined
+      const callContainers = document.querySelectorAll(SELECTORS.activeCallContainer);
+      if (callContainers) {
+        for (let i = 0; i < callContainers.length; i += 1) {
+          if (callContainers[i] === firstCallContainer) continue;
+          const match = findIncomingCallInContainer(callContainers[i], { requireDecline: false });
+          if (match) {
+            cachedIncomingMatch = match;
+            return match;
+          }
+        }
+      }
+    }
+    // Fallback: user is on Friends / another channel while someone is waiting in a DM call
+    const sidebarDm = findOngoingSidebarDmCall();
+    if (sidebarDm) {
+      cachedIncomingMatch = sidebarDm;
+      return sidebarDm;
+    }
+    cachedIncomingMatch = null;
+    return null;
+  }
+
+  function readIncomingCallState({ allowDialogScan = false } = {}) {
+    const found = findIncomingCallElements({ allowDialogScan });
+    if (!found) {
+      return {
+        incomingCall: false,
+        incomingCallerName: '',
+        hasIncomingVideoButton: false,
+        hasIncomingDeclineButton: false,
+      };
+    }
+    return {
+      incomingCall: true,
+      incomingCallerName: readIncomingCallerName(found.container, found.dmLinkEl),
+      hasIncomingVideoButton: Boolean(found.acceptVideoBtn || found.dmLinkEl),
+      hasIncomingDeclineButton: Boolean(found.declineBtn),
+    };
+  }
+
+  function buildIdleState(incoming = null) {
     return {
       inCall: false,
+      incomingCall: Boolean(incoming && incoming.incomingCall),
+      incomingCallerName: incoming && incoming.incomingCallerName ? incoming.incomingCallerName : '',
+      hasIncomingVideoButton: Boolean(incoming && incoming.hasIncomingVideoButton),
+      hasIncomingDeclineButton: Boolean(incoming && incoming.hasIncomingDeclineButton),
       channelName: '',
       muted: false,
       deafened: false,
@@ -2029,8 +2464,11 @@
       SELECTORS.actionPatterns.disconnect
     );
 
+    const now = Date.now();
+    const inJoinWindow = now < joinFastScanUntil;
+
     // O(1) idle fast-path when SelectedChannelStore confirms no active voice call
-    if (storeVoiceChannelId === null && !cachedDisconnectValid) {
+    if (storeVoiceChannelId === null && !cachedDisconnectValid && !inJoinWindow) {
       const storeTrustworthy =
         voiceStoreConfirmedWorking ||
         (hasVoiceStoreListener && idleDomVerifiedEmpty && storeEpoch === verifiedIdleStoreEpoch);
@@ -2042,12 +2480,12 @@
           closeVideoSender();
           lastInCall = false;
         }
-        return finalizeState(buildIdleState(), sinceSeq);
+        return finalizeState(buildIdleState(readIncomingCallState({ allowDialogScan: false })), sinceSeq);
       }
     }
 
-    const now = Date.now();
     const shouldCheckIdleDom =
+      inJoinWindow ||
       cachedDisconnectValid ||
       Boolean(storeVoiceChannelId) ||
       !idleDomVerifiedEmpty ||
@@ -2057,9 +2495,9 @@
     let inCall = Boolean(cachedDisconnectValid || storeVoiceChannelId);
     if (!inCall && shouldCheckIdleDom) {
       lastIdleDomScanAt = now;
-      const disconnectOnly = getCachedButtons(false);
+      const disconnectOnly = getCachedButtons(false, inJoinWindow);
       inCall = Boolean(disconnectOnly.disconnect);
-      if (!inCall && storeVoiceChannelId === null) {
+      if (!inCall && storeVoiceChannelId === null && !inJoinWindow) {
         idleDomVerifiedEmpty = true;
         verifiedIdleStoreEpoch = storeEpoch;
       } else if (inCall) {
@@ -2080,8 +2518,17 @@
     lastInCall = inCall;
 
     if (!inCall) {
-      return finalizeState(buildIdleState(), sinceSeq);
+      const incomingState = readIncomingCallState({
+        allowDialogScan: shouldCheckIdleDom || lastIncomingCall,
+      });
+      lastIncomingCall = Boolean(incomingState.incomingCall);
+      return finalizeState(buildIdleState(incomingState), sinceSeq);
     }
+    lastIncomingCall = false;
+    cachedIncomingMatch = null;
+    joinFastScanUntil = 0;
+    // Only cancel DM navigation watcher; keep camera-enable watcher alive so Accept Video still turns camera on after connecting!
+    cancelNavWatcher();
 
     const btns = getCachedButtons(true);
     const identity = getCurrentUserIdentity();
@@ -2094,6 +2541,10 @@
     return finalizeState(
       {
         inCall: true,
+        incomingCall: false,
+        incomingCallerName: '',
+        hasIncomingVideoButton: false,
+        hasIncomingDeclineButton: false,
         channelName,
         muted: readMuteState(btns),
         deafened: readDeafState(btns),
@@ -2112,8 +2563,93 @@
     );
   }
 
+  function triggerElementClick(el) {
+    if (!el || typeof el.click !== 'function') return false;
+    el.click();
+    return true;
+  }
+
+  function clickIncomingJoinAction(incoming, wantVideo) {
+    if (!incoming) return { ok: false };
+    cancelPendingJoinWatchers();
+    invalidateIdleDomCache({ enableJoinFastScan: true });
+
+    if (wantVideo && incoming.acceptVideoBtn) {
+      triggerElementClick(incoming.acceptVideoBtn);
+      cachedIncomingMatch = null;
+      return { ok: true, usedFallback: false, cached: true };
+    }
+    const primaryBtn = incoming.acceptBtn || incoming.acceptVideoBtn;
+    if (primaryBtn) {
+      triggerElementClick(primaryBtn);
+      cachedIncomingMatch = null;
+      if (wantVideo && !incoming.acceptVideoBtn) {
+        activeCamWatcherCleanup = waitForDomTarget(
+          () => {
+            const btns = getCachedButtons(true, true);
+            return btns.camera && !isButtonDisabled(btns.camera) ? btns.camera : null;
+          },
+          (camBtn) => {
+            if (!isCameraActive(camBtn)) {
+              triggerElementClick(camBtn);
+            }
+          },
+          {
+            timeoutMs: 2800,
+            fallbackPollMs: 40,
+            coalesceMs: 16,
+            onCleanup: (fn) => {
+              if (activeCamWatcherCleanup === fn) activeCamWatcherCleanup = null;
+            },
+          }
+        );
+      }
+      return { ok: true, usedFallback: Boolean(wantVideo && !incoming.acceptVideoBtn) };
+    }
+    if (incoming.dmLinkEl && typeof incoming.dmLinkEl.click === 'function') {
+      triggerElementClick(incoming.dmLinkEl);
+      cachedIncomingMatch = null;
+      activeNavWatcherCleanup = waitForDomTarget(
+        () => {
+          const next = findIncomingCallElements({ allowDialogScan: true, preferCache: false });
+          return next && (next.acceptBtn || next.acceptVideoBtn) ? next : null;
+        },
+        (next) => {
+          clickIncomingJoinAction(next, wantVideo);
+        },
+        {
+          timeoutMs: 2400,
+          fallbackPollMs: 40,
+          coalesceMs: 16,
+          onCleanup: (fn) => {
+            if (activeNavWatcherCleanup === fn) activeNavWatcherCleanup = null;
+          },
+        }
+      );
+      return { ok: true, navigatedDm: true };
+    }
+    return { ok: false };
+  }
+
   function handleAction(payload) {
     const action = payload && typeof payload.action === 'string' ? payload.action : payload;
+    if (action === 'accept-call' || action === 'accept-call-video' || action === 'decline-call') {
+      const incoming = findIncomingCallElements({ allowDialogScan: true, preferCache: true });
+      if (!incoming) return { ok: false };
+      if (action === 'accept-call') {
+        return clickIncomingJoinAction(incoming, false);
+      }
+      if (action === 'accept-call-video') {
+        return clickIncomingJoinAction(incoming, true);
+      }
+      if (!incoming.declineBtn) return { ok: false };
+      cancelPendingJoinWatchers();
+      joinFastScanUntil = 0;
+      invalidateIdleDomCache();
+      incoming.declineBtn.click();
+      cachedIncomingMatch = null;
+      return { ok: true };
+    }
     const btns = getCachedButtons(true, true);
     if (action === 'toggle-mute') {
       if (btns.mute) btns.mute.click();
@@ -2150,6 +2686,8 @@
   function teardown() {
     bridgeDisposed = true;
     preferredVideoKey = null;
+    cachedIncomingMatch = null;
+    cancelPendingJoinWatchers();
     detachStoreListeners();
     closeVideoSender();
     try {
